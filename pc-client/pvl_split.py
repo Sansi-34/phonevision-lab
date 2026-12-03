@@ -54,31 +54,58 @@ class SampleRef:
 
 @dataclass
 class SplitResult:
-    """一次划分的结果。"""
+    """一次划分的结果（支持 train/val 与可选按批次独立 test 集）。"""
 
     train: list = field(default_factory=list)     # list[SampleRef]
     val: list = field(default_factory=list)       # list[SampleRef]
+    test: list = field(default_factory=list)      # list[SampleRef]
     seed: int = 0
     val_ratio: float = 0.2
+    test_ratio: float = 0.0
     method: str = "by_batch"
     problems: list = field(default_factory=list)  # 人类可读的问题列表
     warnings: list = field(default_factory=list)
 
     def class_counts(self, split: str) -> dict:
-        """某集合内各类别样本数。"""
-        items = self.train if split == "train" else self.val
+        """某集合内各类别样本数（支持 train / val / test）。"""
+        if split == "train":
+            items = self.train
+        elif split == "test":
+            items = self.test
+        else:
+            items = self.val
         out: dict = {}
         for s in items:
             out[s.class_name] = out.get(s.class_name, 0) + 1
         return out
 
+    def batch_leakage(self) -> list:
+        """检查 train/val/test 任意两集合间是否存在共享 (class_name, batch_id)。"""
+        sets = {
+            "train": {(s.class_name, s.batch_id) for s in self.train},
+            "val": {(s.class_name, s.batch_id) for s in self.val},
+            "test": {(s.class_name, s.batch_id) for s in self.test},
+        }
+        overlaps = []
+        pairs = (("train", "val"), ("train", "test"), ("val", "test"))
+        for left, right in pairs:
+            for cls, batch_id in sorted(sets[left] & sets[right]):
+                overlaps.append({
+                    "class": cls,
+                    "batch": batch_id,
+                    "splits": [left, right],
+                })
+        return overlaps
+
     def to_dict(self) -> dict:
         return {
             "seed": self.seed,
             "val_ratio": self.val_ratio,
+            "test_ratio": self.test_ratio,
             "method": self.method,
             "train": [s.to_dict() for s in self.train],
             "val": [s.to_dict() for s in self.val],
+            "test": [s.to_dict() for s in self.test],
             "problems": self.problems,
             "warnings": self.warnings,
         }
@@ -94,8 +121,10 @@ class SplitResult:
         return cls(
             train=_items("train"),
             val=_items("val"),
+            test=_items("test"),
             seed=int(data.get("seed", 0) or 0),
             val_ratio=float(data.get("val_ratio", 0.2) or 0.2),
+            test_ratio=float(data.get("test_ratio", 0.0) or 0.0),
             method=str(data.get("method", "by_batch")),
             problems=list(data.get("problems", [])),
             warnings=list(data.get("warnings", [])),
@@ -214,17 +243,25 @@ def _probe_corrupt_images(dataset: Dataset, samples: list,
 
 
 def split_dataset(dataset: Dataset, val_ratio: float = 0.2,
-                  seed: int = 1234) -> SplitResult:
-    """按采集批次划分训练/验证集。
+                  seed: int = 1234, test_ratio: float = 0.0) -> SplitResult:
+    """按采集批次划分训练/验证集（以及可选的独立测试集）。
 
-    算法（保证可复现与分层）：
+    算法（保证可复现、分层且同一批次绝不跨集合泄漏）：
       1. 每个类别独立处理，收集该类别全部 batch。
       2. 用固定 seed 的 random.Random 打乱 batch 顺序。
-      3. 按目标比例取验证 batch：至少 1 个；若只有 2 个 batch 则取 1 个。
-      4. 剩余 batch 的全部样本进训练集，验证 batch 的全部样本进验证集。
-      5. "loose"（不在 batch 目录）的样本全部进训练集，不参与验证。
+      3. 若 test_ratio > 0 且该类别有 >= 3 个 batch：先选出最接近 test_ratio
+         的独立测试 batch（至少留 2 批给 train+val）；不足 3 批则记录告警、不强拆。
+      4. 在剩余 batch 中按最接近 val_ratio（相对该类总批次样本）选择验证 batch
+         （至少留 1 批给 train）。
+      5. 剩余 batch 的全部样本进训练集。
+      6. "loose"（不在 batch 目录）的样本全部进训练集，不参与验证与测试。
     """
-    result = SplitResult(seed=int(seed), val_ratio=float(val_ratio))
+    test_ratio = float(test_ratio or 0.0)
+    val_ratio = float(val_ratio)
+    if test_ratio < 0.0 or val_ratio < 0.0 or (val_ratio + test_ratio) >= 1.0:
+        raise ValueError("val_ratio 与 test_ratio 必须非负且之和小于 1")
+
+    result = SplitResult(seed=int(seed), val_ratio=val_ratio, test_ratio=test_ratio)
 
     samples = collect_samples(dataset)
     if not samples:
@@ -232,6 +269,23 @@ def split_dataset(dataset: Dataset, val_ratio: float = 0.2,
         return result
 
     rng = random.Random(seed)
+
+    def _pick_batch_count(ordered_ids: list[str], target_ratio: float,
+                          total_samples: int, max_take: int) -> int:
+        prefix = []
+        running = 0
+        for bid in ordered_ids:
+            running += len(by_batch[bid])
+            prefix.append(running)
+        best_n = 1
+        best_err = float("inf")
+        for n in range(1, min(max_take, len(ordered_ids)) + 1):
+            achieved = prefix[n - 1] / float(max(1, total_samples))
+            err = abs(achieved - target_ratio)
+            if err < best_err - 1e-12:
+                best_err = err
+                best_n = n
+        return best_n
 
     for class_name in dataset.class_names():
         class_samples = [s for s in samples if s.class_name == class_name]
@@ -246,7 +300,7 @@ def split_dataset(dataset: Dataset, val_ratio: float = 0.2,
             else:
                 by_batch.setdefault(s.batch_id, []).append(s)
 
-        # 游离文件全部进训练，并明确告知不参与验证。
+        # 游离文件全部进训练，并明确告知不参与验证与测试。
         result.train.extend(loose)
         if loose:
             result.warnings.append(
@@ -259,10 +313,8 @@ def split_dataset(dataset: Dataset, val_ratio: float = 0.2,
 
         rng.shuffle(batch_ids)
 
-        # 只有一个批次（或用户要求 0 比例验证）：无法在不泄漏的前提下切验证集。
-        # 原实现在这里 max(1, len-1)=1 会把唯一 batch 判进 val，train 为空，
-        # 界面显示"划分成功"但训练立刻失败在"训练集为空"。全部进训练 + 明确警告。
-        if len(batch_ids) < MIN_BATCHES_PER_CLASS or val_ratio <= 0:
+        # 只有一个批次（或用户要求 0 比例验证且 0 比例测试）：无法在不泄漏的前提下切分。
+        if len(batch_ids) < MIN_BATCHES_PER_CLASS or (val_ratio <= 0 and test_ratio <= 0):
             for items in by_batch.values():
                 result.train.extend(items)
             result.warnings.append(
@@ -271,30 +323,31 @@ def split_dataset(dataset: Dataset, val_ratio: float = 0.2,
                 f"全部样本用于训练，该类别不参与验证")
             continue
 
-        # 选择"验证 batch 个数"：在允许范围内（至少留 1 个训练 batch）挑选
-        # 实际验证比例最接近目标比例的数量。用前缀和而不是逐个累加，
-        # 避免"批次大小不整除目标比例"时多拿一整批（例如 3 个等大批次、
-        # 目标 40% 时会错拿 2 批变成 67%）。
         total = sum(len(by_batch[b]) for b in batch_ids)
-        max_val_batches = len(batch_ids) - 1  # 至少留 1 个训练 batch（上面已保证 >=2）
-        prefix = []
-        running = 0
-        for bid in batch_ids:
-            running += len(by_batch[bid])
-            prefix.append(running)
+        remaining = list(batch_ids)
+        test_batches: set[str] = set()
+        val_batches: set[str] = set()
 
-        best_n = 1
-        best_err = float("inf")
-        for n in range(1, min(max_val_batches, len(batch_ids)) + 1):
-            achieved = prefix[n - 1] / float(total)
-            err = abs(achieved - val_ratio)
-            if err < best_err - 1e-12:
-                best_err = err
-                best_n = n
+        if test_ratio > 0.0:
+            if len(remaining) >= 3:
+                max_test = len(remaining) - (2 if val_ratio > 0.0 else 1)
+                n_test = _pick_batch_count(remaining, test_ratio, total, max_test)
+                test_batches = set(remaining[:n_test])
+                remaining = remaining[n_test:]
+            else:
+                result.warnings.append(
+                    f"类别 {class_name} 只有 {len(remaining)} 个采集批次，"
+                    f"至少需要 3 个独立批次才能同时划分训练/验证/测试集；本次不切出测试集")
 
-        val_batches = set(batch_ids[:best_n])
+        if val_ratio > 0.0 and len(remaining) >= 2:
+            max_val = len(remaining) - 1
+            n_val = _pick_batch_count(remaining, val_ratio, total, max_val)
+            val_batches = set(remaining[:n_val])
+
         for bid, items in by_batch.items():
-            if bid in val_batches:
+            if bid in test_batches:
+                result.test.extend(items)
+            elif bid in val_batches:
                 result.val.extend(items)
             else:
                 result.train.extend(items)
@@ -302,6 +355,7 @@ def split_dataset(dataset: Dataset, val_ratio: float = 0.2,
     # 统一排序，保证 split.json 稳定可比对。
     result.train.sort(key=lambda s: s.relative_path)
     result.val.sort(key=lambda s: s.relative_path)
+    result.test.sort(key=lambda s: s.relative_path)
     return result
 
 

@@ -179,6 +179,13 @@ class TrainingJob:
                 out["integrity"] = integrity
             elif "package_size_bytes" not in out:
                 out["package_size_bytes"] = int(out["package_bytes"])
+
+        manifest = out.get("manifest") if isinstance(out.get("manifest"), dict) else {}
+        model_info = manifest.get("model") if isinstance(manifest.get("model"), dict) else {}
+        if not out.get("input_spec") and isinstance(model_info.get("input"), dict):
+            out["input_spec"] = dict(model_info["input"])
+        if not out.get("output_spec") and isinstance(model_info.get("output"), dict):
+            out["output_spec"] = dict(model_info["output"])
         return out
 
     def _read_persisted_run(self, output_dir: str) -> dict | None:

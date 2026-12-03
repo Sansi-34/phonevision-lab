@@ -418,7 +418,7 @@ class DatasetService:
 
     @staticmethod
     def _summarize_split(result) -> dict:
-        """汇总划分统计与批次级数据泄漏检查（仅按真实记录计算）。"""
+        """汇总划分统计与批次级数据泄漏检查（覆盖 train/val/test，仅按真实记录计算）。"""
         def _batches_by_class(items) -> dict[str, list[str]]:
             grouped: dict[str, set[str]] = {}
             for item in items:
@@ -427,33 +427,43 @@ class DatasetService:
 
         train_batches = _batches_by_class(result.train)
         val_batches = _batches_by_class(result.val)
-        shared_batches = []
-        for cls in sorted(set(train_batches) & set(val_batches)):
-            overlap = sorted(set(train_batches[cls]) & set(val_batches[cls]))
-            for batch_id in overlap:
-                shared_batches.append({"class": cls, "batch": batch_id})
+        test_items = list(getattr(result, "test", None) or [])
+        test_batches = _batches_by_class(test_items)
+        if hasattr(result, "batch_leakage"):
+            shared_batches = result.batch_leakage()
+        else:
+            shared_batches = []
+            for cls in sorted(set(train_batches) & set(val_batches)):
+                for batch_id in sorted(set(train_batches[cls]) & set(val_batches[cls])):
+                    shared_batches.append({"class": cls, "batch": batch_id, "splits": ["train", "val"]})
 
         return {
             "train": len(result.train),
             "val": len(result.val),
+            "test": len(test_items),
             "train_by_class": result.class_counts("train"),
             "val_by_class": result.class_counts("val"),
+            "test_by_class": result.class_counts("test") if test_items else {},
             "train_batches": train_batches,
             "val_batches": val_batches,
+            "test_batches": test_batches,
             "shared_batches": shared_batches,
             "has_leakage": bool(shared_batches),
             "method": result.method,
             "seed": result.seed,
             "val_ratio": result.val_ratio,
+            "test_ratio": float(getattr(result, "test_ratio", 0.0) or 0.0),
             "problems": list(result.problems),
             "warnings": list(result.warnings),
         }
 
-    def split(self, val_ratio: float = 0.2, seed: int = 1234) -> dict:
+    def split(self, val_ratio: float = 0.2, seed: int = 1234,
+              test_ratio: float = 0.0) -> dict:
         from pvl_split import save_split, split_dataset
         store = self._require_store()
         try:
-            result = split_dataset(store.dataset, val_ratio=val_ratio, seed=seed)
+            result = split_dataset(store.dataset, val_ratio=val_ratio,
+                                   seed=seed, test_ratio=test_ratio)
         except Exception as exc:  # noqa: BLE001
             raise ApiError("bad_request", f"划分失败: {exc}")
         split_path = os.path.join(store.root, "split.json")

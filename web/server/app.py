@@ -222,10 +222,13 @@ def _build_routes() -> list:
     def dataset_split(ctx):
         data = ctx.body() or {}
         ratio = _opt_float(data, "val_ratio", 0.2, 0.0, 1.0)
+        test_ratio = _opt_float(data, "test_ratio", 0.0, 0.0, 0.9)
         if ratio <= 0.0 or ratio >= 1.0:
             raise ApiError(ERR_BAD_REQUEST, "验证集比例必须在 0 和 1 之间")
+        if ratio + test_ratio >= 1.0:
+            raise ApiError(ERR_BAD_REQUEST, "验证集与测试集比例之和必须小于 1")
         seed = _opt_int(data, "seed", 1234, 0, 2**31 - 1)
-        return ctx.dataset.split(val_ratio=ratio, seed=seed)
+        return ctx.dataset.split(val_ratio=ratio, seed=seed, test_ratio=test_ratio)
 
     def dataset_split_status(ctx):
         return ctx.dataset.split_status()

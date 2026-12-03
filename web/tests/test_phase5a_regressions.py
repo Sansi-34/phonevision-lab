@@ -420,13 +420,99 @@ class ModelPackageIntegrityRegressionTest(unittest.TestCase):
 
         # 验证缺少字节/哈希的旧导出摘要也能通过 _enrich_export_result 从磁盘真实补齐
         enriched = TrainingJob._enrich_export_result(
-            {"success": True, "package_path": pkg_path, "tflite_path": tflite_path},
+            {
+                "success": True,
+                "package_path": pkg_path,
+                "tflite_path": tflite_path,
+                "manifest": manifest,
+            },
             self.tmp,
         )
         self.assertEqual(enriched["package_bytes"], len(disk_bytes))
         self.assertEqual(enriched["package_sha256"], integrity["package_sha256"])
         self.assertEqual(enriched["tflite_bytes"], len(fake_tflite))
         self.assertEqual(enriched["tflite_sha256"], tflite_sha)
+        self.assertEqual(enriched["input_spec"]["shape"], [1, 224, 224, 3])
+        self.assertEqual(enriched["input_spec"]["dtype"], "float32")
+        self.assertEqual(enriched["output_spec"]["shape"], [1, 2])
+        self.assertEqual(enriched["output_spec"]["dtype"], "float32")
+        self.assertIn("quantization", enriched["input_spec"])
+
+
+class ThreeWaySplitAndEvalRegressionTest(unittest.TestCase):
+    """三集合按批次划分（train/val/test 零泄漏）与混淆矩阵真实评估回归测试。"""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix="pvl-p5a-split3-")
+        os.environ["PVL_DATA_DIR"] = self.tmp
+
+    def tearDown(self):
+        os.environ.pop("PVL_DATA_DIR", None)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def test_three_way_batch_split_has_zero_leakage(self):
+        from pvl_split import load_split
+        from server.dataset import DatasetService
+
+        store, _ = _create_sample_dataset(
+            self.tmp, "objects-demo", ["phone", "cup", "mouse"],
+            batches_per_class=5, per_batch=3,
+        )
+        svc = DatasetService()
+        svc.open(store.root)
+        res = svc.split(val_ratio=0.2, test_ratio=0.2, seed=1234)
+
+        self.assertGreater(res["train"], 0)
+        self.assertGreater(res["val"], 0)
+        self.assertGreater(res["test"], 0)
+        self.assertFalse(res["has_leakage"])
+        self.assertEqual(res["shared_batches"], [])
+        self.assertEqual(set(res["test_by_class"].keys()), {"phone", "cup", "mouse"})
+
+        # 落盘后的 split.json 重新加载：三集合样本与 (class, batch) 两两无交集
+        loaded = load_split(res["split_path"])
+        self.assertEqual(loaded.batch_leakage(), [])
+        t_set = {(s.class_name, s.batch_id) for s in loaded.train}
+        v_set = {(s.class_name, s.batch_id) for s in loaded.val}
+        te_set = {(s.class_name, s.batch_id) for s in loaded.test}
+        self.assertEqual(t_set & v_set, set())
+        self.assertEqual(t_set & te_set, set())
+        self.assertEqual(v_set & te_set, set())
+        self.assertEqual(len(loaded.train) + len(loaded.val) + len(loaded.test), 45)
+
+        status = svc.split_status()
+        self.assertTrue(status["exists"])
+        self.assertEqual(status["test"], len(loaded.test))
+        self.assertFalse(status["has_leakage"])
+
+    def test_two_batches_warns_instead_of_leaking_test_set(self):
+        from server.dataset import DatasetService
+
+        store, _ = _create_sample_dataset(
+            self.tmp, "two-batch", ["phone", "cup"],
+            batches_per_class=2, per_batch=3,
+        )
+        svc = DatasetService()
+        svc.open(store.root)
+        res = svc.split(val_ratio=0.2, test_ratio=0.2, seed=1234)
+        self.assertEqual(res["test"], 0)
+        self.assertFalse(res["has_leakage"])
+        self.assertTrue(any("至少需要 3 个独立批次" in w for w in res["warnings"]))
+
+    def test_confusion_matrix_and_empty_guard(self):
+        from pvl_eval import compute_confusion_matrix
+
+        report = compute_confusion_matrix(
+            y_true=[0, 0, 1, 1, 2, 2],
+            y_pred=[0, 1, 1, 1, 2, 0],
+            class_names=["phone", "cup", "mouse"],
+        )
+        self.assertEqual(report["total"], 6)
+        self.assertEqual(report["correct"], 4)
+        self.assertAlmostEqual(report["accuracy"], 4 / 6, places=5)
+        self.assertEqual(report["matrix"], [[1, 1, 0], [0, 2, 0], [1, 0, 1]])
+        with self.assertRaises(ValueError):
+            compute_confusion_matrix([], [], ["phone", "cup"])
 
 
 class PerformanceSeriesDomainRegressionTest(unittest.TestCase):

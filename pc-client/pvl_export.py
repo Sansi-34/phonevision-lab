@@ -82,6 +82,51 @@ def inspect_package_integrity(package_path: str) -> dict:
     }
 
 
+def inspect_tflite_io(tflite_source) -> dict:
+    """用 TFLite Interpreter 实测提取模型的真实输入/输出张量规格与量化参数。
+
+    tflite_source 可传入 bytes（模型字节）或 str（.tflite 文件路径）。
+    """
+    import numpy as np
+    import tensorflow as tf
+
+    if isinstance(tflite_source, (bytes, bytearray)):
+        interpreter = tf.lite.Interpreter(model_content=bytes(tflite_source))
+    else:
+        interpreter = tf.lite.Interpreter(model_path=str(tflite_source))
+    interpreter.allocate_tensors()
+    in_details = interpreter.get_input_details()
+    out_details = interpreter.get_output_details()
+
+    def _describe(detail: dict) -> dict:
+        shape = [int(v) for v in detail.get("shape", [])]
+        raw_dtype = detail.get("dtype")
+        dtype_name = np.dtype(raw_dtype).name if raw_dtype is not None else "unknown"
+        q_pair = detail.get("quantization") or (0.0, 0)
+        q_params = detail.get("quantization_parameters") or {}
+        scales = [float(x) for x in (q_params.get("scales") if q_params.get("scales") is not None else [])]
+        zero_points = [int(x) for x in (q_params.get("zero_points") if q_params.get("zero_points") is not None else [])]
+        return {
+            "name": str(detail.get("name") or ""),
+            "shape": shape,
+            "dtype": dtype_name,
+            "quantization": {
+                "scale": float(q_pair[0]) if len(q_pair) >= 1 else 0.0,
+                "zero_point": int(q_pair[1]) if len(q_pair) >= 2 else 0,
+                "scales": scales,
+                "zero_points": zero_points,
+                "quantized_dimension": int(q_params.get("quantized_dimension") or 0),
+            },
+        }
+
+    return {
+        "input_count": len(in_details),
+        "output_count": len(out_details),
+        "input": _describe(in_details[0]) if in_details else {},
+        "output": _describe(out_details[0]) if out_details else {},
+    }
+
+
 def load_export_summary(output_dir: str) -> dict | None:
     """从运行目录读取最近一次持久化的导出摘要（并按需校验真实磁盘文件）。"""
     if not output_dir or not os.path.isdir(output_dir):
@@ -108,6 +153,8 @@ class ExportResult:
     tflite_sha256: str = ""
     package_bytes: int = 0
     package_sha256: str = ""
+    input_spec: dict = field(default_factory=dict)
+    output_spec: dict = field(default_factory=dict)
     integrity: dict = field(default_factory=dict)
     manifest: dict = field(default_factory=dict)
     consistency: dict = field(default_factory=dict)
@@ -124,6 +171,8 @@ class ExportResult:
             "package_bytes": int(self.package_bytes),
             "package_size_bytes": int(self.package_bytes),
             "package_sha256": self.package_sha256,
+            "input_spec": self.input_spec,
+            "output_spec": self.output_spec,
             "integrity": self.integrity,
             "manifest": self.manifest,
             "consistency": self.consistency,
@@ -134,9 +183,34 @@ class ExportResult:
 
 def build_manifest(config, spec, class_names, display_names,
                    tflite_bytes: int, extra: dict | None = None,
-                   tflite_sha256: str = "") -> dict:
+                   tflite_sha256: str = "",
+                   tflite_io: dict | None = None) -> dict:
     """构造模型包的 manifest（自描述元数据）。"""
     from pvl_train import PRETRAINED_INFO
+
+    io_input = (tflite_io or {}).get("input") or {}
+    io_output = (tflite_io or {}).get("output") or {}
+
+    input_block = {
+        "shape": io_input.get("shape") or (
+            [1, spec.input_size, spec.input_size, 3]
+            if spec.layout == "NHWC" else [1, 3, spec.input_size, spec.input_size]
+        ),
+        "layout": spec.layout,
+        "dtype": io_input.get("dtype") or "float32",
+        "color_order": spec.color_order,
+        "quantization": io_input.get("quantization") or {
+            "scale": 0.0, "zero_point": 0, "scales": [], "zero_points": [], "quantized_dimension": 0,
+        },
+    }
+    output_block = {
+        "shape": io_output.get("shape") or [1, len(class_names)],
+        "dtype": io_output.get("dtype") or "float32",
+        "quantization": io_output.get("quantization") or {
+            "scale": 0.0, "zero_point": 0, "scales": [], "zero_points": [], "quantized_dimension": 0,
+        },
+        "interpretation": "softmax 概率分布，索引对应 labels.json 的顺序",
+    }
 
     manifest = {
         "format_version": MODEL_PACKAGE_FORMAT_VERSION,
@@ -149,18 +223,8 @@ def build_manifest(config, spec, class_names, display_names,
             "sha256": str(tflite_sha256 or ""),
             "architecture": PRETRAINED_INFO["architecture"],
             "quantization": "float16",
-            "input": {
-                "shape": [1, spec.input_size, spec.input_size, 3]
-                if spec.layout == "NHWC" else [1, 3, spec.input_size, spec.input_size],
-                "layout": spec.layout,
-                "dtype": "float32",
-                "color_order": spec.color_order,
-            },
-            "output": {
-                "shape": [1, len(class_names)],
-                "dtype": "float32",
-                "interpretation": "softmax 概率分布，索引对应 labels.json 的顺序",
-            },
+            "input": input_block,
+            "output": output_block,
         },
         "labels": {
             "file": "labels.json",
@@ -437,10 +501,14 @@ def export_model(keras_path: str, config, spec, output_dir: str,
                 f"这通常意味着量化或转换出了问题，不导出。")
             return result
 
+        # ---- 实测 TFLite 输入/输出张量规格 ----
+        tflite_io = inspect_tflite_io(tflite_bytes)
+
         # ---- 打模型包 ----
         manifest = build_manifest(
             config, spec, config.class_names, config.display_names,
-            len(tflite_bytes), tflite_sha256=result.tflite_sha256)
+            len(tflite_bytes), tflite_sha256=result.tflite_sha256,
+            tflite_io=tflite_io)
         name = package_name or os.path.basename(output_dir)
         package_path = os.path.join(output_dir, f"{name}.pvlmodel.zip")
         write_package(
@@ -450,6 +518,8 @@ def export_model(keras_path: str, config, spec, output_dir: str,
         result.package_path = package_path
         result.package_bytes = integrity["package_bytes"]
         result.package_sha256 = integrity["package_sha256"]
+        result.input_spec = dict(manifest["model"]["input"])
+        result.output_spec = dict(manifest["model"]["output"])
         result.integrity = integrity
         result.manifest = manifest
         result.success = True
