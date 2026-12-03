@@ -46,6 +46,10 @@ DEFAULT_FINE_TUNE_LAST_N = 20      # 解冻骨干网最后 N 层做微调
 # 训练不足该步数时不允许导出（防止把未训练模型当成果）。
 MIN_TRAIN_STEPS_FOR_EXPORT = 5
 
+# 逐 Epoch 持久化文件名（与最终完成的 history.json 区分，避免绕过导出门禁）。
+EPOCH_HISTORY_FILENAME = "epoch_history.json"
+TRAIN_LOG_FILENAME = "train.log"
+
 # 预训练权重来源信息（写进模型包与文档）。
 PRETRAINED_INFO = {
     "architecture": "MobileNetV3Small",
@@ -106,9 +110,105 @@ class TrainProgress:
     elapsed_seconds: float = 0.0
     message: str = ""
     log_lines: list = field(default_factory=list)
+    epoch_history: list = field(default_factory=list)
 
     def to_dict(self) -> dict:
         return asdict(self)
+
+
+def _write_json_atomic(path: str, payload: dict) -> None:
+    """原子写入 JSON，避免轮询线程读到半截文件。"""
+    os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
+    tmp = f"{path}.tmp"
+    with open(tmp, "w", encoding="utf-8") as fh:
+        json.dump(payload, fh, ensure_ascii=False, indent=2)
+    os.replace(tmp, path)
+
+
+def _persist_epoch_history(output_dir: str, progress: TrainProgress,
+                           state: str | None = None,
+                           device: str = "",
+                           device_note: str = "") -> None:
+    """将已完成的真实 Epoch 指标持久化到 epoch_history.json（不提前写 history.json）。"""
+    if not output_dir or not os.path.isdir(output_dir):
+        return
+    payload = {
+        "state": state or progress.state,
+        "epoch": int(progress.epoch),
+        "total_epochs": int(progress.total_epochs),
+        "step": int(progress.step),
+        "total_steps": int(progress.total_steps),
+        "best_val_accuracy": round(float(progress.best_val_accuracy), 6)
+        if progress.epoch_history else None,
+        "elapsed_seconds": round(float(progress.elapsed_seconds), 2),
+        "device": device,
+        "device_note": device_note,
+        "updated_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        "epochs": list(progress.epoch_history),
+    }
+    try:
+        _write_json_atomic(os.path.join(output_dir, EPOCH_HISTORY_FILENAME), payload)
+    except OSError:
+        pass
+
+
+def _persist_train_log(output_dir: str, log_lines: list) -> None:
+    """落盘真实训练日志文本，便于切页、刷新或事后排查。"""
+    if not output_dir or not os.path.isdir(output_dir):
+        return
+    path = os.path.join(output_dir, TRAIN_LOG_FILENAME)
+    tmp = f"{path}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write("\n".join(str(line) for line in log_lines) + ("\n" if log_lines else ""))
+        os.replace(tmp, path)
+    except OSError:
+        pass
+
+
+def load_epoch_history(output_dir: str) -> dict:
+    """读取运行目录中持久化的真实逐 Epoch 指标；不存在时返回空结构。"""
+    empty = {
+        "exists": False,
+        "state": "idle",
+        "epochs": [],
+        "total_epochs": 0,
+        "total_steps": 0,
+        "best_val_accuracy": None,
+        "elapsed_seconds": 0.0,
+        "device": "",
+        "device_note": "",
+    }
+    if not output_dir or not os.path.isdir(output_dir):
+        return empty
+    for filename in (EPOCH_HISTORY_FILENAME, "history.json"):
+        path = os.path.join(output_dir, filename)
+        if not os.path.isfile(path):
+            continue
+        try:
+            with open(path, encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        epochs = data.get("epochs")
+        if not isinstance(epochs, list):
+            epochs = []
+        state = str(data.get("state") or ("done" if filename == "history.json" else "idle"))
+        return {
+            "exists": True,
+            "source": filename,
+            "state": state,
+            "epochs": epochs,
+            "total_epochs": int(data.get("total_epochs") or len(epochs)),
+            "total_steps": int(data.get("total_steps") or 0),
+            "best_val_accuracy": data.get("best_val_accuracy"),
+            "elapsed_seconds": float(data.get("elapsed_seconds") or 0.0),
+            "device": str(data.get("device") or ""),
+            "device_note": str(data.get("device_note") or ""),
+        }
+    return empty
 
 
 def _set_seeds(seed: int) -> None:
@@ -243,6 +343,8 @@ def train_model(config: TrainConfig, split_path: str, output_dir: str,
         _log(text)
         _emit()
 
+    device = ""
+    device_note = ""
     device_scope = None
     try:
         # ---- 延迟 import：只有真正训练才加载 TensorFlow ----
@@ -301,6 +403,7 @@ def train_model(config: TrainConfig, split_path: str, output_dir: str,
 
         stage1_epochs = max(1, config.epochs // 2)
         stage2_epochs = max(1, config.epochs - stage1_epochs)
+        progress.total_epochs = stage1_epochs + stage2_epochs
         progress.total_steps = ((len(train_x) + config.batch_size - 1) // config.batch_size) * \
             (stage1_epochs + stage2_epochs)
 
@@ -320,10 +423,15 @@ def train_model(config: TrainConfig, split_path: str, output_dir: str,
             epochs=stage1_epochs, batch_size=config.batch_size,
             progress=progress, start_step=global_step, epoch_offset=0,
             should_stop=should_stop, _emit=_emit, _logline=_logline,
-            best_state={"acc": best_acc, "path": best_path})
+            best_state={"acc": best_acc, "path": best_path},
+            stage_name="head", output_dir=output_dir, started=started,
+            device=device, device_note=device_note)
 
         if should_stop is not None and should_stop():
             _emit(state="cancelled", message="训练已被用户取消")
+            _persist_epoch_history(output_dir, progress, state="cancelled",
+                                   device=device, device_note=device_note)
+            _persist_train_log(output_dir, progress.log_lines)
             _save_config(config, output_dir, split_path)
             return progress
 
@@ -343,10 +451,15 @@ def train_model(config: TrainConfig, split_path: str, output_dir: str,
             epochs=stage2_epochs, batch_size=config.batch_size,
             progress=progress, start_step=global_step, epoch_offset=stage1_epochs,
             should_stop=should_stop, _emit=_emit, _logline=_logline,
-            best_state={"acc": progress.best_val_accuracy, "path": best_path})
+            best_state={"acc": progress.best_val_accuracy, "path": best_path},
+            stage_name="fine_tune", output_dir=output_dir, started=started,
+            device=device, device_note=device_note)
 
         if should_stop is not None and should_stop():
             _emit(state="cancelled", message="训练已被用户取消")
+            _persist_epoch_history(output_dir, progress, state="cancelled",
+                                   device=device, device_note=device_note)
+            _persist_train_log(output_dir, progress.log_lines)
             _save_config(config, output_dir, split_path)
             return progress
 
@@ -364,23 +477,30 @@ def train_model(config: TrainConfig, split_path: str, output_dir: str,
             model.save(best_path)
             _logline(f"已保存最终模型: {best_path}")
 
+        elapsed = time.time() - started
         history = {
-            "best_val_accuracy": progress.best_val_accuracy,
-            "final_val_accuracy": progress.val_accuracy,
-            "final_val_loss": progress.val_loss,
+            "state": "done",
+            "best_val_accuracy": round(float(progress.best_val_accuracy), 6),
+            "final_loss": round(float(progress.loss), 6),
+            "final_accuracy": round(float(progress.accuracy), 6),
+            "final_val_accuracy": round(float(progress.val_accuracy), 6),
+            "final_val_loss": round(float(progress.val_loss), 6),
+            "total_epochs": int(progress.total_epochs),
             "total_steps": global_step,
-            "elapsed_seconds": time.time() - started,
+            "elapsed_seconds": round(float(elapsed), 2),
             "device": device,
             "device_note": device_note,
             "seed": config.seed,
+            "epochs": list(progress.epoch_history),
         }
-        with open(os.path.join(output_dir, "history.json"), "w",
-                  encoding="utf-8") as fh:
-            json.dump(history, fh, ensure_ascii=False, indent=2)
+        _write_json_atomic(os.path.join(output_dir, "history.json"), history)
         _save_config(config, output_dir, split_path)
 
         _emit(state="done",
               message=f"训练完成，最佳验证准确率 {progress.best_val_accuracy:.4f}")
+        _persist_epoch_history(output_dir, progress, state="done",
+                               device=device, device_note=device_note)
+        _persist_train_log(output_dir, progress.log_lines)
         return progress
 
     except Exception as e:  # noqa: BLE001 - 训练失败必须转为可展示状态
@@ -389,6 +509,9 @@ def train_model(config: TrainConfig, split_path: str, output_dir: str,
         _logline(f"训练失败: {e}")
         _logline(detail)
         _emit(state="error", message=str(e))
+        _persist_epoch_history(output_dir, progress, state="error",
+                               device=device, device_note=device_note)
+        _persist_train_log(output_dir, progress.log_lines)
         return progress
     finally:
         if device_scope is not None:
@@ -397,8 +520,10 @@ def train_model(config: TrainConfig, split_path: str, output_dir: str,
 
 def _run_epochs(model, train_x, train_y, val_x, val_y, epochs, batch_size,
                 progress, start_step, epoch_offset, should_stop, _emit,
-                _logline, best_state) -> int:
-    """跑若干 epoch，逐 step 回调进度，返回累计 step 数。
+                _logline, best_state, stage_name: str = "train",
+                output_dir: str = "", started: float | None = None,
+                device: str = "", device_note: str = "") -> int:
+    """跑若干 epoch，逐 step 回调进度并在每个真实 epoch 结束时落盘指标。
 
     epoch_offset 是"本阶段之前已完成的 epoch 数"，用于让界面上的
     Epoch N/M 连续递增（阶段 1 跑完 5 个，阶段 2 从 6 开始）。
@@ -408,6 +533,7 @@ def _run_epochs(model, train_x, train_y, val_x, val_y, epochs, batch_size,
     step = start_step
     best_path = best_state["path"]
     best_acc = best_state["acc"]
+    t0 = started if started is not None else time.time()
 
     for epoch in range(epochs):
         if should_stop is not None and should_stop():
@@ -419,7 +545,7 @@ def _run_epochs(model, train_x, train_y, val_x, val_y, epochs, batch_size,
         # 比 model.fit(callbacks=...) 更直接，也避免回调跨线程问题。
         indices = tf.random.shuffle(tf.range(len(train_x)))
         epoch_loss = 0.0
-        epoch_correct = 0
+        epoch_correct = 0.0
         epoch_seen = 0
         for start in range(0, len(train_x), batch_size):
             if should_stop is not None and should_stop():
@@ -429,11 +555,14 @@ def _run_epochs(model, train_x, train_y, val_x, val_y, epochs, batch_size,
             by = tf.gather(train_y, batch_idx)
             logs = model.train_on_batch(bx, by, return_dict=True)
             step += 1
-            epoch_loss += float(logs.get("loss", 0.0))
-            epoch_correct += float(logs.get("accuracy", 0.0)) * len(bx)
-            epoch_seen += len(bx)
-            _emit(step=step, loss=float(logs.get("loss", 0.0)),
-                  accuracy=float(logs.get("accuracy", 0.0)),
+            batch_n = int(len(bx))
+            step_loss = float(logs.get("loss", 0.0))
+            step_acc = float(logs.get("accuracy", 0.0))
+            epoch_loss += step_loss * batch_n
+            epoch_correct += step_acc * batch_n
+            epoch_seen += batch_n
+            _emit(step=step, loss=step_loss,
+                  accuracy=step_acc,
                   message=f"step {step}/{progress.total_steps}")
 
         # epoch 末评估验证集
@@ -445,16 +574,38 @@ def _run_epochs(model, train_x, train_y, val_x, val_y, epochs, batch_size,
         progress.loss = epoch_loss / max(1, epoch_seen)
         progress.accuracy = epoch_correct / max(1, epoch_seen)
 
-        if val_acc > best_acc:
+        is_best = val_acc > best_acc
+        if is_best:
             best_acc = val_acc
             progress.best_val_accuracy = val_acc
             model.save(best_path)
             best_state["acc"] = best_acc
-            _logline(f"  Epoch {progress.epoch}: 验证准确率提升到 "
-                     f"{val_acc:.4f}（已保存最佳模型）")
+
+        record = {
+            "epoch": int(progress.epoch),
+            "total_epochs": int(progress.total_epochs),
+            "stage": stage_name,
+            "step": int(step),
+            "loss": round(float(progress.loss), 6),
+            "accuracy": round(float(progress.accuracy), 6),
+            "val_loss": round(float(val_loss), 6),
+            "val_accuracy": round(float(val_acc), 6),
+            "best_val_accuracy": round(float(progress.best_val_accuracy), 6),
+            "is_best": bool(is_best),
+            "elapsed_seconds": round(float(time.time() - t0), 2),
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        }
+        progress.epoch_history.append(record)
+        _persist_epoch_history(output_dir, progress, state="running",
+                               device=device, device_note=device_note)
+
+        if is_best:
+            _logline(f"  Epoch {progress.epoch}: loss={progress.loss:.4f} acc={progress.accuracy:.4f} "
+                     f"val_loss={val_loss:.4f} val_acc={val_acc:.4f}（已保存最佳模型）")
         else:
-            _logline(f"  Epoch {progress.epoch}: 验证准确率 {val_acc:.4f}"
-                     f"（最佳 {best_acc:.4f}）")
+            _logline(f"  Epoch {progress.epoch}: loss={progress.loss:.4f} acc={progress.accuracy:.4f} "
+                     f"val_loss={val_loss:.4f} val_acc={val_acc:.4f}（最佳 {best_acc:.4f}）")
+        _persist_train_log(output_dir, progress.log_lines)
 
     return step
 

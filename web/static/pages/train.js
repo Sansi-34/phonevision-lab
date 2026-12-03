@@ -397,8 +397,8 @@
         if (!validA.length && !validB.length) {
           host.innerHTML =
             '<div class="tr-chart-empty">' +
-              "<strong>暂无真实采样点</strong>" +
-              "<span>后端 /api/train/status 仅提供运行期实时快照；启动训练后将随真实 Epoch 逐点绘制，本图绝不填充示例曲线。</span>" +
+              "<strong>暂无真实训练记录</strong>" +
+              "<span>后端将持久化每个真实 Epoch 的训练与验证指标；开始训练后随真实 Epoch 逐点绘制，切换页面或刷新均可恢复历史曲线，绝不填充示例曲线。</span>" +
             "</div>";
           return;
         }
@@ -438,10 +438,26 @@
 
       function recordRealSample(s) {
         if (!s) return;
-        var runKey = String(s.started_at || "") + "|" + String(s.output_dir || "");
+        var runKey = String(s.started_at || "") + "|" + String(s.output_dir || s.history_output_dir || "");
         if (runKey !== historyRunKey) {
           historyRunKey = runKey;
           historyPoints = [];
+        }
+        // 优先使用后端持久化的逐 Epoch 真实历史（切页/刷新/重启后可直接恢复）
+        if (Array.isArray(s.history) && s.history.length) {
+          historyPoints = s.history
+            .filter(function (pt) { return pt && pt.epoch; })
+            .map(function (pt) {
+              return {
+                epoch: pt.epoch,
+                loss: pt.loss,
+                val_loss: pt.val_loss,
+                accuracy: pt.accuracy,
+                val_accuracy: pt.val_accuracy,
+              };
+            })
+            .sort(function (a, b) { return a.epoch - b.epoch; });
+          return;
         }
         var hasMetric = (s.loss !== null && s.loss !== undefined) ||
           (s.accuracy !== null && s.accuracy !== undefined) ||
@@ -576,9 +592,16 @@
               "校验样本 " + PVL.metricValue(c.samples, "", "未采集") + "</p>" +
             "</div>";
           if (res.package_path) {
+            var pkgBytes = res.package_bytes || res.package_size_bytes;
+            var tflBytes = res.tflite_bytes || (res.manifest && res.manifest.model && res.manifest.model.bytes);
+            var pkgSizeText = pkgBytes ? ((pkgBytes >= 1048576 ? (pkgBytes / 1048576).toFixed(2) + " MB" : (pkgBytes / 1024).toFixed(1) + " KB") + " (" + pkgBytes + " B)") : "未记录";
+            var tflSizeText = tflBytes ? ((tflBytes >= 1048576 ? (tflBytes / 1048576).toFixed(2) + " MB" : (tflBytes / 1024).toFixed(1) + " KB") + " (" + tflBytes + " B)") : "未记录";
+            var shaText = res.package_sha256 ? (res.package_sha256.slice(0, 16) + "…") : "未记录";
             html +=
               '<div class="dev-param-list" style="margin-top:8px">' +
                 '<div class="dev-param-row"><span class="dev-param-row__k">模型包路径</span><span class="dev-param-row__v" style="word-break:break-all;white-space:normal">' + esc(res.package_path) + "</span></div>" +
+                '<div class="dev-param-row"><span class="dev-param-row__k">模型包 / TFLite 体积</span><span class="dev-param-row__v">' + esc(pkgSizeText) + " · TFLite " + esc(tflSizeText) + "</span></div>" +
+                '<div class="dev-param-row"><span class="dev-param-row__k">包完整性（SHA-256）</span><span class="dev-param-row__v mono" title="' + esc(res.package_sha256 || "") + '">' + esc(shaText) + "</span></div>" +
                 '<div class="dev-param-row"><span class="dev-param-row__k">TFLite 路径</span><span class="dev-param-row__v" style="word-break:break-all;white-space:normal">' + esc(res.tflite_path || "未记录") + "</span></div>" +
               "</div>" +
               '<div class="actions" style="margin-top:8px"><a class="btn btn-secondary btn-xs" href="#/deploy">前往端侧部署页导入手机 →</a></div>';

@@ -325,13 +325,28 @@ class DatasetService:
             if dataset.get_class(name) is None:
                 raise ApiError("bad_request", f"类别不存在: {name}")
             for rel in dataset.list_samples(name):
-                parts = rel.replace("\\", "/").split("/")
-                batch_id = parts[1] if len(parts) >= 3 else "loose"
+                rel_posix = rel.replace("\\", "/")
+                parts = [p for p in rel_posix.split("/") if p not in ("", ".")]
+                # 真实目录布局：images/<class>/<batch>/<sample>
+                # 游离样本布局：images/<class>/<sample>（与 pvl_split.collect_samples 对齐）
+                if len(parts) >= 4 and parts[0] == _IMAGES_DIR_NAME:
+                    parsed_class = parts[1]
+                    batch_id = parts[2]
+                    sample_name = parts[-1]
+                elif len(parts) == 3 and parts[0] == _IMAGES_DIR_NAME:
+                    parsed_class = parts[1]
+                    batch_id = "loose"
+                    sample_name = parts[-1]
+                else:
+                    parsed_class = name
+                    batch_id = "loose"
+                    sample_name = parts[-1] if parts else rel_posix
                 out.append({
                     "path": rel,
-                    "class": name,
+                    "class": parsed_class,
                     "batch": batch_id,
-                    "url": f"/api/datasets/samples/image?path={rel}",
+                    "sample": sample_name,
+                    "url": f"/api/datasets/samples/image?path={rel_posix}",
                 })
         return out
 
@@ -401,6 +416,39 @@ class DatasetService:
             "ready": not problems,
         }
 
+    @staticmethod
+    def _summarize_split(result) -> dict:
+        """汇总划分统计与批次级数据泄漏检查（仅按真实记录计算）。"""
+        def _batches_by_class(items) -> dict[str, list[str]]:
+            grouped: dict[str, set[str]] = {}
+            for item in items:
+                grouped.setdefault(item.class_name, set()).add(item.batch_id)
+            return {cls: sorted(batches) for cls, batches in sorted(grouped.items())}
+
+        train_batches = _batches_by_class(result.train)
+        val_batches = _batches_by_class(result.val)
+        shared_batches = []
+        for cls in sorted(set(train_batches) & set(val_batches)):
+            overlap = sorted(set(train_batches[cls]) & set(val_batches[cls]))
+            for batch_id in overlap:
+                shared_batches.append({"class": cls, "batch": batch_id})
+
+        return {
+            "train": len(result.train),
+            "val": len(result.val),
+            "train_by_class": result.class_counts("train"),
+            "val_by_class": result.class_counts("val"),
+            "train_batches": train_batches,
+            "val_batches": val_batches,
+            "shared_batches": shared_batches,
+            "has_leakage": bool(shared_batches),
+            "method": result.method,
+            "seed": result.seed,
+            "val_ratio": result.val_ratio,
+            "problems": list(result.problems),
+            "warnings": list(result.warnings),
+        }
+
     def split(self, val_ratio: float = 0.2, seed: int = 1234) -> dict:
         from pvl_split import save_split, split_dataset
         store = self._require_store()
@@ -410,17 +458,9 @@ class DatasetService:
             raise ApiError("bad_request", f"划分失败: {exc}")
         split_path = os.path.join(store.root, "split.json")
         save_split(result, split_path)
-        return {
-            "train": len(result.train),
-            "val": len(result.val),
-            "train_by_class": result.class_counts("train"),
-            "val_by_class": result.class_counts("val"),
-            "seed": result.seed,
-            "val_ratio": result.val_ratio,
-            "problems": list(result.problems),
-            "warnings": list(result.warnings),
-            "split_path": split_path,
-        }
+        summary = self._summarize_split(result)
+        summary["split_path"] = split_path
+        return summary
 
     def split_status(self) -> dict:
         from pvl_split import load_split
@@ -432,16 +472,10 @@ class DatasetService:
             result = load_split(path)
         except (OSError, ValueError) as exc:
             return {"exists": False, "error": str(exc)}
-        return {
-            "exists": True,
-            "train": len(result.train),
-            "val": len(result.val),
-            "seed": result.seed,
-            "val_ratio": result.val_ratio,
-            "problems": list(result.problems),
-            "warnings": list(result.warnings),
-            "path": path,
-        }
+        summary = self._summarize_split(result)
+        summary["exists"] = True
+        summary["path"] = path
+        return summary
 
     # ------------------------------------------------------------------
 

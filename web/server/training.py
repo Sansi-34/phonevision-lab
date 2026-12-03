@@ -16,6 +16,7 @@ PhoneVision Lab Web — 训练与导出任务服务（后台运行 + 可查询�
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 import threading
@@ -115,13 +116,156 @@ class TrainingJob:
         with self._lock:
             return self._thread is not None and self._thread.is_alive()
 
+    def _discover_latest_run_dir(self) -> str:
+        """扫描 runs_dir() 找最近一次落盘过真实训练记录的目录；无记录返回空串。"""
+        from pvl_paths import runs_dir
+        base = runs_dir()
+        if not os.path.isdir(base):
+            return ""
+        candidates = []
+        try:
+            entries = os.listdir(base)
+        except OSError:
+            return ""
+        for name in entries:
+            full = os.path.join(base, name)
+            if not os.path.isdir(full):
+                continue
+            markers = [
+                os.path.join(full, fname)
+                for fname in ("epoch_history.json", "history.json", "export_summary.json", "config.json")
+                if os.path.isfile(os.path.join(full, fname))
+            ]
+            if not markers:
+                continue
+            try:
+                mtime = max(os.path.getmtime(p) for p in markers)
+            except OSError:
+                continue
+            candidates.append((mtime, full))
+        if not candidates:
+            return ""
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        return candidates[0][1]
+
+    @staticmethod
+    def _enrich_export_result(data: dict | None, output_dir: str = "") -> dict | None:
+        """确保导出结果中携带真实磁盘字节数与 SHA-256 完整性摘要。"""
+        if not isinstance(data, dict):
+            return None
+        out = dict(data)
+        from pvl_export import _sha256_file, inspect_package_integrity
+
+        tflite_path = str(out.get("tflite_path") or "")
+        if not tflite_path and output_dir:
+            candidate = os.path.join(output_dir, "model.tflite")
+            if os.path.isfile(candidate):
+                tflite_path = candidate
+                out["tflite_path"] = candidate
+        if tflite_path and os.path.isfile(tflite_path):
+            if not out.get("tflite_bytes"):
+                out["tflite_bytes"] = os.path.getsize(tflite_path)
+            if not out.get("tflite_sha256"):
+                out["tflite_sha256"] = _sha256_file(tflite_path)
+
+        package_path = str(out.get("package_path") or "")
+        if package_path and os.path.isfile(package_path):
+            if (not out.get("package_bytes") or not out.get("package_sha256")
+                    or not out.get("integrity")):
+                integrity = inspect_package_integrity(package_path)
+                out["package_bytes"] = integrity["package_bytes"]
+                out["package_size_bytes"] = integrity["package_bytes"]
+                out["package_sha256"] = integrity["package_sha256"]
+                out["integrity"] = integrity
+            elif "package_size_bytes" not in out:
+                out["package_size_bytes"] = int(out["package_bytes"])
+        return out
+
+    def _read_persisted_run(self, output_dir: str) -> dict | None:
+        """从磁盘目录只读恢复一次真实训练及导出产物（不虚构任何字段）。"""
+        if not output_dir or not os.path.isdir(output_dir):
+            return None
+        from pvl_export import load_export_summary
+        from pvl_train import TRAIN_LOG_FILENAME, load_epoch_history
+
+        hist = load_epoch_history(output_dir)
+        history_json_path = os.path.join(output_dir, "history.json")
+        has_final_history = os.path.isfile(history_json_path)
+
+        config_data = {}
+        config_path = os.path.join(output_dir, "config.json")
+        if os.path.isfile(config_path):
+            try:
+                with open(config_path, encoding="utf-8") as fh:
+                    parsed = json.load(fh)
+                if isinstance(parsed, dict):
+                    config_data = parsed
+            except (OSError, ValueError):
+                config_data = {}
+
+        dataset_name = ""
+        ds_root = str(config_data.get("dataset_root") or "")
+        if ds_root:
+            dataset_name = os.path.basename(os.path.normpath(ds_root))
+
+        export_data = load_export_summary(output_dir)
+        export_data = self._enrich_export_result(export_data, output_dir)
+        export_state = "idle"
+        if export_data is not None:
+            export_state = "done" if export_data.get("success") else "error"
+
+        logs = []
+        log_path = os.path.join(output_dir, TRAIN_LOG_FILENAME)
+        if os.path.isfile(log_path):
+            try:
+                with open(log_path, encoding="utf-8") as fh:
+                    logs = [line.rstrip("\r\n") for line in fh.readlines()[-200:]]
+            except OSError:
+                logs = []
+
+        state = hist["state"] if hist["exists"] else ("done" if has_final_history else "idle")
+        if has_final_history:
+            state = "done"
+
+        return {
+            "output_dir": output_dir,
+            "dataset_name": dataset_name,
+            "state": state,
+            "total_epochs": hist["total_epochs"],
+            "total_steps": hist["total_steps"],
+            "best_val_accuracy": hist["best_val_accuracy"],
+            "elapsed_seconds": hist["elapsed_seconds"],
+            "device": hist["device"],
+            "device_note": hist["device_note"],
+            "history": list(hist["epochs"]),
+            "export_state": export_state,
+            "export_result": export_data,
+            "config": config_data,
+            "logs": logs,
+        }
+
     def snapshot(self) -> dict:
-        from pvl_train import TrainProgress
+        from pvl_train import TrainProgress, load_epoch_history
         with self._lock:
             progress = self._progress
             if progress is None:
                 progress = TrainProgress(state=self._state)
             total = max(1, progress.total_steps)
+            has_step = progress.step > 0
+            epoch_history = list(getattr(progress, "epoch_history", None) or [])
+            history_output_dir = self._output_dir
+            if not epoch_history and self._output_dir:
+                persisted = load_epoch_history(self._output_dir)
+                epoch_history = list(persisted["epochs"])
+            elif not epoch_history and self._state == "idle" and not self._output_dir:
+                latest_dir = self._discover_latest_run_dir()
+                if latest_dir:
+                    persisted = load_epoch_history(latest_dir)
+                    if persisted["epochs"]:
+                        epoch_history = list(persisted["epochs"])
+                        history_output_dir = latest_dir
+            has_epoch = progress.epoch > 0 or bool(getattr(progress, "epoch_history", None))
+            export_result = self._enrich_export_result(self._export_result, self._output_dir)
             return {
                 "state": self._state,
                 "epoch": progress.epoch,
@@ -130,23 +274,81 @@ class TrainingJob:
                 "total_steps": progress.total_steps,
                 "percent": min(100, int(progress.step * 100 / total))
                 if progress.total_steps else 0,
-                "loss": round(progress.loss, 4) if progress.loss else None,
-                "accuracy": round(progress.accuracy, 4) if progress.accuracy else None,
-                "val_loss": round(progress.val_loss, 4) if progress.val_loss else None,
-                "val_accuracy": (round(progress.val_accuracy, 4)
-                                 if progress.val_accuracy else None),
+                "loss": round(progress.loss, 4) if has_step else None,
+                "accuracy": round(progress.accuracy, 4) if has_step else None,
+                "val_loss": round(progress.val_loss, 4) if has_epoch else None,
+                "val_accuracy": round(progress.val_accuracy, 4) if has_epoch else None,
                 "best_val_accuracy": (round(progress.best_val_accuracy, 4)
-                                      if progress.best_val_accuracy else None),
+                                      if has_epoch else None),
                 "elapsed_seconds": round(progress.elapsed_seconds, 1),
                 "message": progress.message,
                 "logs": list(self._logs[-200:]),
+                "history": epoch_history,
+                "history_output_dir": history_output_dir,
                 "output_dir": self._output_dir,
                 "dataset_name": self._dataset_name,
                 "export_state": self._export_state,
-                "export_result": self._export_result,
+                "export_result": export_result,
                 "export_error": self._export_error,
                 "started_at": self._started_at,
             }
+
+    def history(self, output_dir: str | None = None) -> dict:
+        """返回当前或最近一次真实训练的持久化逐 Epoch 指标曲线。"""
+        from pvl_train import load_epoch_history
+        with self._lock:
+            target = output_dir or self._output_dir
+            if target and target == self._output_dir and self._progress is not None:
+                epochs = list(getattr(self._progress, "epoch_history", None) or [])
+                if not epochs:
+                    persisted = load_epoch_history(target)
+                    epochs = list(persisted["epochs"])
+                return {
+                    "exists": bool(epochs),
+                    "output_dir": target,
+                    "dataset_name": self._dataset_name,
+                    "state": self._state,
+                    "total_epochs": self._progress.total_epochs or len(epochs),
+                    "total_steps": self._progress.step or self._progress.total_steps,
+                    "best_val_accuracy": (round(self._progress.best_val_accuracy, 6)
+                                          if epochs else None),
+                    "epochs": epochs,
+                }
+        if not target:
+            target = self._discover_latest_run_dir()
+        if not target:
+            return {
+                "exists": False,
+                "output_dir": "",
+                "dataset_name": "",
+                "state": "idle",
+                "total_epochs": 0,
+                "total_steps": 0,
+                "best_val_accuracy": None,
+                "epochs": [],
+            }
+        persisted = self._read_persisted_run(target)
+        if persisted is None:
+            return {
+                "exists": False,
+                "output_dir": target,
+                "dataset_name": "",
+                "state": "idle",
+                "total_epochs": 0,
+                "total_steps": 0,
+                "best_val_accuracy": None,
+                "epochs": [],
+            }
+        return {
+            "exists": bool(persisted["history"]),
+            "output_dir": persisted["output_dir"],
+            "dataset_name": persisted["dataset_name"],
+            "state": persisted["state"],
+            "total_epochs": persisted["total_epochs"],
+            "total_steps": persisted["total_steps"],
+            "best_val_accuracy": persisted["best_val_accuracy"],
+            "epochs": persisted["history"],
+        }
 
     # ------------------------------------------------------------------
 
@@ -354,15 +556,58 @@ class TrainingJob:
         return self.snapshot()
 
     def last_run(self) -> dict:
-        """最近一次已完成训练的产物信息（供部署页读取真实文件）。"""
+        """最近一次训练的真实产物与持久化指标（供训练页/部署页切页及重启后读取）。"""
+        from pvl_train import load_epoch_history
         with self._lock:
+            if self._output_dir:
+                history = list(getattr(self._progress, "epoch_history", None) or [])
+                if not history:
+                    history = list(load_epoch_history(self._output_dir)["epochs"])
+                export_result = self._enrich_export_result(
+                    self._export_result, self._output_dir)
+                return {
+                    "output_dir": self._output_dir,
+                    "dataset_name": self._dataset_name,
+                    "state": self._state,
+                    "history": history,
+                    "export_state": self._export_state,
+                    "export_result": export_result,
+                }
+        latest_dir = self._discover_latest_run_dir()
+        if not latest_dir:
             return {
-                "output_dir": self._output_dir,
-                "dataset_name": self._dataset_name,
-                "state": self._state,
-                "export_state": self._export_state,
-                "export_result": self._export_result,
+                "output_dir": "",
+                "dataset_name": "",
+                "state": "idle",
+                "history": [],
+                "export_state": "idle",
+                "export_result": None,
             }
+        persisted = self._read_persisted_run(latest_dir)
+        if persisted is None:
+            return {
+                "output_dir": "",
+                "dataset_name": "",
+                "state": "idle",
+                "history": [],
+                "export_state": "idle",
+                "export_result": None,
+            }
+        return {
+            "output_dir": persisted["output_dir"],
+            "dataset_name": persisted["dataset_name"],
+            "state": persisted["state"],
+            "history": persisted["history"],
+            "total_epochs": persisted["total_epochs"],
+            "total_steps": persisted["total_steps"],
+            "best_val_accuracy": persisted["best_val_accuracy"],
+            "elapsed_seconds": persisted["elapsed_seconds"],
+            "device": persisted["device"],
+            "device_note": persisted["device_note"],
+            "export_state": persisted["export_state"],
+            "export_result": persisted["export_result"],
+            "logs": persisted["logs"],
+        }
 
     def traceback(self) -> str:
         return traceback_text()

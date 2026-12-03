@@ -133,7 +133,8 @@ def _write_headers(handler: BaseHTTPRequestHandler, extra: list[tuple[str, str]]
         handler.send_header(key, value)
 
 
-def send_json(handler: BaseHTTPRequestHandler, payload: dict, status: int = 200) -> None:
+def send_json(handler: BaseHTTPRequestHandler, payload: dict, status: int = 200,
+              extra_headers: list[tuple[str, str]] | None = None) -> None:
     """把 dict 序列化为 JSON 响应（仅对同源回环页面放行 CORS）。
 
     注意：CORS 只决定浏览器能否读取响应，不代表手机推流本身有认证
@@ -144,14 +145,16 @@ def send_json(handler: BaseHTTPRequestHandler, payload: dict, status: int = 200)
     handler.send_header("Content-Type", "application/json; charset=utf-8")
     handler.send_header("Content-Length", str(len(body)))
     handler.send_header("Cache-Control", "no-store")
-    _write_headers(handler, [])
+    _write_headers(handler, list(extra_headers or []))
     handler.end_headers()
     handler.wfile.write(body)
 
 
 def send_error(handler: BaseHTTPRequestHandler, code: str, message: str,
-               status: int = 400) -> None:
-    send_json(handler, {"ok": False, "error": {"code": code, "message": message}}, status)
+               status: int = 400,
+               extra_headers: list[tuple[str, str]] | None = None) -> None:
+    send_json(handler, {"ok": False, "error": {"code": code, "message": message}},
+              status, extra_headers=extra_headers)
 
 
 def read_json(handler: BaseHTTPRequestHandler) -> dict:

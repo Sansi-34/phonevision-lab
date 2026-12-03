@@ -255,7 +255,9 @@
         var inputInfo = modelInfo.input || {};
         var outputInfo = modelInfo.output || {};
         var preprocess = manifest.preprocess || {};
-        var sizeStr = formatBytes(res.package_size_bytes || res.size_bytes || modelInfo.size_bytes);
+        var sizeStr = formatBytes(res.package_bytes || res.package_size_bytes || res.size_bytes);
+        var tfliteSizeStr = formatBytes(res.tflite_bytes || modelInfo.bytes || modelInfo.size_bytes);
+        var pkgSha = res.package_sha256 || (res.integrity && res.integrity.package_sha256) || "";
         var inputShape = inputInfo.shape ? inputInfo.shape.join(" × ") : (preprocess.input_size ? (preprocess.input_size + " × " + preprocess.input_size + " × 3") : "未记录");
         var classesCount = (manifest.labels && manifest.labels.count) || (outputInfo.shape ? outputInfo.shape[outputInfo.shape.length - 1] : null);
 
@@ -263,12 +265,15 @@
           '<div class="dp-spec-grid">' +
             '<div class="dp-spec-cell"><span class="dp-spec-cell__k">产物文件名</span><span class="dp-spec-cell__v">' + esc(pkgName) + "</span></div>" +
             '<div class="dp-spec-cell"><span class="dp-spec-cell__k">模型格式</span><span class="dp-spec-cell__v">.pvlmodel.zip · TFLite float16</span></div>' +
-            '<div class="dp-spec-cell"><span class="dp-spec-cell__k">文件大小</span><span class="dp-spec-cell__v">' + (sizeStr ? esc(sizeStr) : '<span class="metric-unavailable">— 后端未上报</span>') + "</span></div>" +
+            '<div class="dp-spec-cell"><span class="dp-spec-cell__k">模型包 / TFLite 大小</span><span class="dp-spec-cell__v">' +
+              (sizeStr ? (esc(sizeStr) + (tfliteSizeStr ? (" · TFLite " + esc(tfliteSizeStr)) : "")) : '<span class="metric-unavailable">— 后端未上报</span>') +
+            "</span></div>" +
             '<div class="dp-spec-cell"><span class="dp-spec-cell__k">输入规格</span><span class="dp-spec-cell__v">' + esc(inputShape) + " · " + esc(inputInfo.color_order || preprocess.color_order || "RGB") + "</span></div>" +
             '<div class="dp-spec-cell"><span class="dp-spec-cell__k">归一化 / 输出类别</span><span class="dp-spec-cell__v">' + esc(preprocess.normalization || "raw") + " · " + (classesCount ? (esc(String(classesCount)) + " 类") : "未记录") + "</span></div>" +
-            '<div class="dp-spec-cell"><span class="dp-spec-cell__k">一致性校验</span><span class="dp-spec-cell__v">' +
+            '<div class="dp-spec-cell"><span class="dp-spec-cell__k">一致性 / SHA-256</span><span class="dp-spec-cell__v" title="' + esc(pkgSha) + '">' +
               (c.passed ? '<span style="color:var(--status-green)">通过</span>' : '<span style="color:var(--status-red)">未通过</span>') +
               " · Δ" + PVL.metricValue(c.max_abs_error, "", "未采集") + " · Top1 " + PVL.metricValue(c.top1_agreement, "", "未采集") +
+              (pkgSha ? (' · <span class="mono">' + esc(pkgSha.slice(0, 12)) + "…</span>") : "") +
             "</span></div>" +
           "</div>" +
           '<div class="doc-surface doc-surface--padded" style="margin-top:8px">' +

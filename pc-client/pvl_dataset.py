@@ -276,10 +276,16 @@ class Dataset:
         if not os.path.isfile(target):
             raise ValueError(f"样本不存在: {relative_path}")
         os.remove(target)
-        # 同步 batch 计数
+        # 同步 batch 计数（真实布局：images/<class>/<batch>/<file>）
         rel = os.path.relpath(target, self.root)
-        parts = rel.split(os.sep)
-        if len(parts) >= 3 and parts[1].startswith("batch-"):
+        parts = [p for p in rel.replace("\\", "/").split("/") if p not in ("", ".")]
+        if len(parts) >= 4 and parts[0] == IMAGES_DIR_NAME:
+            class_name, batch_id = parts[1], parts[2]
+            for batch in self.batches:
+                if batch.batch_id == batch_id and batch.class_name == class_name:
+                    batch.count = max(0, batch.count - 1)
+                    break
+        elif len(parts) >= 3 and parts[1].startswith("batch-"):
             for batch in self.batches:
                 if batch.batch_id == parts[1] and batch.class_name == parts[0]:
                     batch.count = max(0, batch.count - 1)

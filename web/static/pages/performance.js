@@ -290,7 +290,23 @@
       }
 
       function appendRealTracePoint(s) {
-        if (!s || !s.metrics || !s.metrics.capture_and_transport) return;
+        if (!s) return;
+        // 优先同步后端保存的真实时间序列（切页/刷新均完整保留）
+        if (Array.isArray(s.series)) {
+          traceSeries = s.series.slice(-300).map(function (pt, idx) {
+            var pc = (pt && pt.pc_transport) || {};
+            return {
+              t: typeof pt.elapsed_seconds === "number" ? pt.elapsed_seconds : idx,
+              phone: pc.phone_capture_fps !== undefined ? pc.phone_capture_fps : null,
+              recv: pc.pc_receive_fps !== undefined ? pc.pc_receive_fps : null,
+              disp: pc.pc_display_fps !== undefined ? pc.pc_display_fps : null,
+            };
+          });
+          var tCount = (s.metrics && s.metrics.capture_and_transport && s.metrics.capture_and_transport.sample_count) || 0;
+          lastSampleCount = tCount;
+          return;
+        }
+        if (!s.metrics || !s.metrics.capture_and_transport) return;
         var t = s.metrics.capture_and_transport;
         if (!t.sample_count || t.sample_count === lastSampleCount) return;
         if (t.sample_count < lastSampleCount) traceSeries = [];

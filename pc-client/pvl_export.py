@@ -22,6 +22,7 @@ PhoneVision Lab — 模型导出（TFLite）+ 导出前后一致性校验。
 """
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import os
@@ -31,6 +32,9 @@ from dataclasses import dataclass, field
 
 # 模型包格式版本：升级结构时递增，旧包在手机上会被明确拒绝。
 MODEL_PACKAGE_FORMAT_VERSION = 1
+
+# 导出摘要持久化文件名（供重启/切页后读取真实包大小与 SHA-256 摘要）。
+EXPORT_SUMMARY_FILENAME = "export_summary.json"
 
 # 一致性校验允许的最大绝对误差（float16 量化后通常 < 0.02）。
 MAX_ABS_ERROR_TOLERANCE = 0.05
@@ -42,6 +46,57 @@ MIN_TOP1_AGREEMENT = 0.98
 CONSISTENCY_SAMPLES = 8
 
 
+def _sha256_bytes(data: bytes) -> str:
+    return hashlib.sha256(data).hexdigest()
+
+
+def _sha256_file(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(65536), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def inspect_package_integrity(package_path: str) -> dict:
+    """读取模型包磁盘真实字节数、整体 SHA-256 及各压缩成员完整性清单。"""
+    if not package_path or not os.path.isfile(package_path):
+        raise FileNotFoundError(f"模型包不存在: {package_path}")
+    package_bytes = os.path.getsize(package_path)
+    package_sha256 = _sha256_file(package_path)
+    members = []
+    with zipfile.ZipFile(package_path, "r") as zf:
+        for info in zf.infolist():
+            raw = zf.read(info.filename)
+            members.append({
+                "name": info.filename,
+                "bytes": len(raw),
+                "compressed_bytes": int(info.compress_size),
+                "sha256": _sha256_bytes(raw),
+            })
+    return {
+        "algorithm": "sha256",
+        "package_bytes": int(package_bytes),
+        "package_sha256": package_sha256,
+        "files": members,
+    }
+
+
+def load_export_summary(output_dir: str) -> dict | None:
+    """从运行目录读取最近一次持久化的导出摘要（并按需校验真实磁盘文件）。"""
+    if not output_dir or not os.path.isdir(output_dir):
+        return None
+    path = os.path.join(output_dir, EXPORT_SUMMARY_FILENAME)
+    if not os.path.isfile(path):
+        return None
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 @dataclass
 class ExportResult:
     """一次导出的结果。"""
@@ -49,6 +104,11 @@ class ExportResult:
     success: bool = False
     package_path: str = ""
     tflite_path: str = ""
+    tflite_bytes: int = 0
+    tflite_sha256: str = ""
+    package_bytes: int = 0
+    package_sha256: str = ""
+    integrity: dict = field(default_factory=dict)
     manifest: dict = field(default_factory=dict)
     consistency: dict = field(default_factory=dict)
     error: str = ""
@@ -59,6 +119,12 @@ class ExportResult:
             "success": self.success,
             "package_path": self.package_path,
             "tflite_path": self.tflite_path,
+            "tflite_bytes": int(self.tflite_bytes),
+            "tflite_sha256": self.tflite_sha256,
+            "package_bytes": int(self.package_bytes),
+            "package_size_bytes": int(self.package_bytes),
+            "package_sha256": self.package_sha256,
+            "integrity": self.integrity,
             "manifest": self.manifest,
             "consistency": self.consistency,
             "error": self.error,
@@ -67,7 +133,8 @@ class ExportResult:
 
 
 def build_manifest(config, spec, class_names, display_names,
-                   tflite_bytes: int, extra: dict | None = None) -> dict:
+                   tflite_bytes: int, extra: dict | None = None,
+                   tflite_sha256: str = "") -> dict:
     """构造模型包的 manifest（自描述元数据）。"""
     from pvl_train import PRETRAINED_INFO
 
@@ -79,6 +146,7 @@ def build_manifest(config, spec, class_names, display_names,
             "file": "model.tflite",
             "format": "tflite",
             "bytes": int(tflite_bytes),
+            "sha256": str(tflite_sha256 or ""),
             "architecture": PRETRAINED_INFO["architecture"],
             "quantization": "float16",
             "input": {
@@ -343,7 +411,10 @@ def export_model(keras_path: str, config, spec, output_dir: str,
         result.tflite_path = os.path.join(output_dir, "model.tflite")
         with open(result.tflite_path, "wb") as fh:
             fh.write(tflite_bytes)
-        _log(f"TFLite 大小: {len(tflite_bytes) / 1024:.1f} KB")
+        result.tflite_bytes = len(tflite_bytes)
+        result.tflite_sha256 = _sha256_bytes(tflite_bytes)
+        _log(f"TFLite 大小: {len(tflite_bytes) / 1024:.1f} KB "
+             f"(SHA-256: {result.tflite_sha256[:16]}…)")
 
         # ---- 一致性校验 ----
         split = load_split(split_path)
@@ -369,16 +440,29 @@ def export_model(keras_path: str, config, spec, output_dir: str,
         # ---- 打模型包 ----
         manifest = build_manifest(
             config, spec, config.class_names, config.display_names,
-            len(tflite_bytes))
+            len(tflite_bytes), tflite_sha256=result.tflite_sha256)
         name = package_name or os.path.basename(output_dir)
         package_path = os.path.join(output_dir, f"{name}.pvlmodel.zip")
         write_package(
             package_path, tflite_bytes, manifest,
             config.class_names, config.display_names, consistency)
+        integrity = inspect_package_integrity(package_path)
         result.package_path = package_path
+        result.package_bytes = integrity["package_bytes"]
+        result.package_sha256 = integrity["package_sha256"]
+        result.integrity = integrity
         result.manifest = manifest
         result.success = True
-        _log(f"模型包已生成: {package_path}")
+
+        # 持久化导出摘要（含真实字节数与 SHA-256 完整性清单）
+        summary_path = os.path.join(output_dir, EXPORT_SUMMARY_FILENAME)
+        tmp_summary = f"{summary_path}.tmp"
+        with open(tmp_summary, "w", encoding="utf-8") as fh:
+            json.dump(result.to_dict(), fh, ensure_ascii=False, indent=2)
+        os.replace(tmp_summary, summary_path)
+
+        _log(f"模型包已生成: {package_path} "
+             f"({result.package_bytes:,} B, SHA-256: {result.package_sha256[:16]}…)")
         return result
 
     except Exception as e:  # noqa: BLE001 - 导出失败转为可展示状态

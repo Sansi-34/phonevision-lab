@@ -270,6 +270,9 @@ def _build_routes() -> list:
     def train_last_run(ctx):
         return ctx.training.last_run()
 
+    def train_history(ctx):
+        return ctx.training.history()
+
     # ---- 硬件 ----
     def hw_status(ctx):
         return ctx.hardware.status()
@@ -346,6 +349,7 @@ def _build_routes() -> list:
         Route("POST", r"/api/train/cancel", train_cancel),
         Route("POST", r"/api/train/export", train_export),
         Route("GET", r"/api/train/last-run", train_last_run),
+        Route("GET", r"/api/train/history", train_history),
         Route("GET", r"/api/hardware/status", hw_status),
         Route("POST", r"/api/hardware/connect", hw_connect),
         Route("POST", r"/api/hardware/disconnect", hw_disconnect),
@@ -587,14 +591,22 @@ class ApiHandler(BaseHTTPRequestHandler):
         raw_query = parse_qs(parsed.query)
         query = {k: v[0] for k, v in raw_query.items()}
 
-        for route in ROUTES:
-            match = route.regex.match(path)
-            if not match:
-                continue
-            if route.method != method:
+        matched_routes = [r for r in ROUTES if r.regex.match(path)]
+        if matched_routes:
+            route = next((r for r in matched_routes if r.method == method), None)
+            if route is None:
+                allowed = []
+                for candidate in matched_routes:
+                    if candidate.method not in allowed:
+                        allowed.append(candidate.method)
                 self._drain_body()
-                send_error(self, "method_not_allowed",
-                           f"该路径只接受 {route.method} 请求", 405)
+                send_error(
+                    self,
+                    "method_not_allowed",
+                    f"该路径只接受 {' / '.join(allowed)} 请求",
+                    405,
+                    extra_headers=[("Allow", ", ".join(allowed))],
+                )
                 return
             try:
                 # query 只保留该路由声明的参数名；未提供的参数不出现在 ctx.query 里，

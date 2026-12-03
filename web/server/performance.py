@@ -15,6 +15,7 @@ PhoneVision Lab Web — 性能采样服务（只记录真实数据，未接入�
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 import threading
@@ -30,7 +31,9 @@ from .util import ApiError  # noqa: E402
 
 
 class PerformanceService:
-    """一次性能测试的生命周期。"""
+    """一次性能测试的生命周期（含真实时间序列与三域严格隔离）。"""
+
+    _MAX_SERIES_POINTS = 3600
 
     def __init__(self):
         self._lock = threading.RLock()
@@ -44,8 +47,10 @@ class PerformanceService:
         self._latest_transport = None
         self._last_dropped = None
         self._sums = [0.0, 0.0, 0.0]
+        self._metric_counts = [0, 0, 0]
         self._count = 0
         self._early_stop = False
+        self._series: list[dict] = []
 
     # ------------------------------------------------------------------
 
@@ -74,8 +79,10 @@ class PerformanceService:
             self._latest_transport = None
             self._last_dropped = None
             self._sums = [0.0, 0.0, 0.0]
+            self._metric_counts = [0, 0, 0]
             self._count = 0
             self._early_stop = False
+            self._series = []
             self._running = True
         return self.snapshot()
 
@@ -92,19 +99,24 @@ class PerformanceService:
                 if self._early_stop:
                     record.notes += f"（提前结束：实际 {elapsed:.0f}s / 计划 {self._duration:.0f}s）"
             self._running = False
+            self._persist_series_locked()
         return self.snapshot()
 
     def tick(self, device_session) -> None:
-        """由后台线程周期调用：在采样窗口内累加真实指标。"""
+        """由后台线程周期调用：在采样窗口内累加真实指标并追加时间序列点。"""
         with self._lock:
             if not self._running or self._record is None:
                 return
             now = time.monotonic()
             if not (self._sample_at <= now <= self._end_at):
                 if now > self._end_at:
+                    self._record.duration_seconds = self._duration
+                    self._record.warmup_seconds = self._warmup_seconds
                     self._running = False
+                    self._persist_series_locked()
                 return
             record = self._record
+            sample_at = self._sample_at
 
         try:
             metrics = device_session.transport_metrics()
@@ -114,6 +126,9 @@ class PerformanceService:
         receive_fps = metrics.get("pc_receive_fps")
         display_fps = metrics.get("pc_display_fps")
         dropped = metrics.get("dropped_frames")
+        bandwidth = metrics.get("bandwidth_mbps")
+        avg_jpeg = metrics.get("average_jpeg_bytes")
+        resolution = metrics.get("resolution")
 
         if phone_fps is None and receive_fps is None:
             # 没有真实数据：不写入任何数值（保持"未采集"）
@@ -121,18 +136,123 @@ class PerformanceService:
 
         with self._lock:
             self._count += 1
-            for index, value in enumerate((phone_fps or 0.0, receive_fps or 0.0,
-                                           display_fps or 0.0)):
-                self._sums[index] += float(value)
-            record.phone_capture_fps = self._sums[0] / self._count
-            record.pc_receive_fps = self._sums[1] / self._count
-            record.pc_display_fps = self._sums[2] / self._count
+            for index, value in enumerate((phone_fps, receive_fps, display_fps)):
+                if value is not None:
+                    self._sums[index] += float(value)
+                    self._metric_counts[index] += 1
+            record.phone_capture_fps = (
+                self._sums[0] / self._metric_counts[0]
+                if self._metric_counts[0] else 0.0
+            )
+            record.pc_receive_fps = (
+                self._sums[1] / self._metric_counts[1]
+                if self._metric_counts[1] else 0.0
+            )
+            record.pc_display_fps = (
+                self._sums[2] / self._metric_counts[2]
+                if self._metric_counts[2] else 0.0
+            )
             record.transport_available = True
             record.transport_sample_count = self._count
+
+            dropped_delta = None
             if self._last_dropped is not None and dropped is not None:
-                record.dropped_frames += max(0, dropped - self._last_dropped)
+                dropped_delta = max(0, int(dropped) - int(self._last_dropped))
+                record.dropped_frames += dropped_delta
             if dropped is not None:
-                self._last_dropped = dropped
+                self._last_dropped = int(dropped)
+
+            point = {
+                "index": self._count,
+                "elapsed_seconds": round(max(0.0, now - sample_at), 2),
+                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+                "pc_transport": {
+                    "available": True,
+                    "phone_capture_fps": (round(float(phone_fps), 2)
+                                          if phone_fps is not None else None),
+                    "pc_receive_fps": (round(float(receive_fps), 2)
+                                       if receive_fps is not None else None),
+                    "pc_display_fps": (round(float(display_fps), 2)
+                                       if display_fps is not None else None),
+                    "dropped_delta": dropped_delta,
+                    "dropped_total": int(record.dropped_frames),
+                    "bandwidth_mbps": (round(float(bandwidth), 2)
+                                       if bandwidth is not None else None),
+                    "average_jpeg_bytes": (int(avg_jpeg)
+                                           if avg_jpeg is not None else None),
+                    "resolution": resolution,
+                },
+                "phone_inference": {
+                    "available": False,
+                    "status": "unconnected",
+                    "phone_inference_fps": None,
+                    "preprocess_ms": None,
+                    "model_ms": None,
+                    "postprocess_ms": None,
+                },
+                "mcu_hardware": {
+                    "available": False,
+                    "status": "unconnected",
+                    "commands_sent": None,
+                    "commands_executed": None,
+                    "command_ack_ms": None,
+                },
+            }
+            self._series.append(point)
+            if len(self._series) > self._MAX_SERIES_POINTS:
+                self._series = self._series[-self._MAX_SERIES_POINTS:]
+            self._latest_transport = point["pc_transport"]
+            self._persist_series_locked()
+
+    def _persist_series_locked(self) -> None:
+        """将当前真实时间序列原子落盘，便于刷新/排查时核对原始采样轨迹。"""
+        if self._record is None:
+            return
+        try:
+            from pvl_paths import exports_dir
+            directory = exports_dir()
+            os.makedirs(directory, exist_ok=True)
+            path = os.path.join(directory, "perf-series-latest.json")
+            tmp = f"{path}.tmp"
+            payload = {
+                "started_at": self._record.started_at,
+                "warmup_seconds": self._warmup_seconds,
+                "duration_seconds": self._record.duration_seconds,
+                "domains": self._domain_status(self._record),
+                "series": list(self._series),
+            }
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, ensure_ascii=False, indent=2)
+            os.replace(tmp, path)
+        except OSError:
+            pass
+
+    @staticmethod
+    def _domain_status(record) -> dict:
+        """显式区分电脑端、手机端、MCU 硬件三类指标域与未接入状态。"""
+        pc_ok = bool(record is not None and record.transport_available)
+        phone_ok = bool(record is not None and record.inference_available)
+        mcu_ok = bool(record is not None and record.hardware_available)
+        return {
+            "pc_transport": {
+                "label": "电脑端传输与显示",
+                "available": pc_ok,
+                "status": "active" if pc_ok else "uncollected",
+                "sample_count": int(record.transport_sample_count) if record else 0,
+            },
+            "phone_inference": {
+                "label": "手机端推理",
+                "available": phone_ok,
+                "status": "active" if phone_ok else "unconnected",
+                "note": "尚未接入手机端推理上报（未采集）",
+            },
+            "mcu_hardware": {
+                "label": "MCU 硬件联动",
+                "available": mcu_ok,
+                "status": "active" if mcu_ok else "unconnected",
+                "note": "尚未接入真实 MCU 执行回执（未采集）",
+            },
+        }
 
     # ------------------------------------------------------------------
 
@@ -142,6 +262,8 @@ class PerformanceService:
             running = self._running
             warmup, duration = self._warmup_seconds, self._duration
             sample_at, end_at = self._sample_at, self._end_at
+            series = list(self._series)
+            metric_counts = tuple(self._metric_counts)
         if record is None:
             return {
                 "running": False,
@@ -151,6 +273,8 @@ class PerformanceService:
                 "warmup_seconds": warmup,
                 "duration_seconds": duration,
                 "metrics": None,
+                "domains": self._domain_status(None),
+                "series": [],
                 "exports": [],
             }
         now = time.monotonic()
@@ -168,12 +292,14 @@ class PerformanceService:
             "total": round(duration, 1),
             "warmup_seconds": warmup,
             "duration_seconds": duration,
-            "metrics": self._metric_view(record),
+            "metrics": self._metric_view(record, metric_counts),
+            "domains": self._domain_status(record),
+            "series": series,
             "exports": [],
         }
 
     @staticmethod
-    def _metric_view(record) -> dict:
+    def _metric_view(record, metric_counts=(0, 0, 0)) -> dict:
         def stage(stats):
             if stats.count == 0:
                 return None
@@ -184,14 +310,18 @@ class PerformanceService:
                 "count": stats.count,
             }
 
+        has_phone = record.transport_available and metric_counts[0] > 0
+        has_recv = record.transport_available and metric_counts[1] > 0
+        has_disp = record.transport_available and metric_counts[2] > 0
+
         return {
             "capture_and_transport": {
                 "phone_capture_fps": (round(record.phone_capture_fps, 2)
-                                      if record.transport_available else None),
+                                      if has_phone else None),
                 "pc_receive_fps": (round(record.pc_receive_fps, 2)
-                                   if record.transport_available else None),
+                                   if has_recv else None),
                 "pc_display_fps": (round(record.pc_display_fps, 2)
-                                   if record.transport_available else None),
+                                   if has_disp else None),
                 "dropped_frames": (record.dropped_frames
                                    if record.transport_available else None),
                 "sample_count": record.transport_sample_count,
@@ -234,6 +364,7 @@ class PerformanceService:
         from pvl_paths import exports_dir
         with self._lock:
             record = self._record
+            series = list(self._series)
         if record is None:
             raise ApiError("bad_request", "还没有可导出的测试记录，请先运行一次性能测试")
         stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -245,6 +376,14 @@ class PerformanceService:
             export_summary(record, path)
         elif kind == "json":
             export_json(record, path)
+            with open(path, encoding="utf-8") as fh:
+                payload = json.load(fh)
+            payload["domains"] = self._domain_status(record)
+            payload["time_series"] = series
+            tmp = f"{path}.tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump(payload, fh, ensure_ascii=False, indent=2)
+            os.replace(tmp, path)
         else:
             raise ApiError("bad_request", f"未知导出格式: {kind}")
         return path

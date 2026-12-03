@@ -768,6 +768,7 @@
               '<div class="dev-param-list">' +
                 '<div class="dev-param-row"><span class="dev-param-row__k">所属类别</span><span class="dev-param-row__v">' + esc(selected.class || "—") + "</span></div>" +
                 '<div class="dev-param-row"><span class="dev-param-row__k">采集批次</span><span class="dev-param-row__v">' + esc(resolveBatchId(selected)) + "</span></div>" +
+                '<div class="dev-param-row"><span class="dev-param-row__k">样本文件</span><span class="dev-param-row__v">' + esc(selected.sample || selected.path.split("/").pop()) + "</span></div>" +
                 '<div class="dev-param-row"><span class="dev-param-row__k">相对路径</span><span class="dev-param-row__v" style="word-break:break-all;white-space:normal;text-align:right">' + esc(selected.path) + "</span></div>" +
               "</div>" +
             "</div>";
@@ -996,11 +997,7 @@
         } catch (error) {
           if (destroyed) return;
           var info = PVL.describeError(error);
-          if (info.code === "method_not_allowed" || /POST/.test(info.message)) {
-            splitStatusText.textContent = "尚未读取到历史划分状态（后端 GET /api/datasets/split 路由顺序限制），可直接点击上方“执行按批次划分”生成 split.json。";
-          } else {
-            splitStatusText.textContent = "读取划分状态失败：" + info.message;
-          }
+          splitStatusText.textContent = "读取划分状态失败：" + info.message;
         }
         renderSteps();
       }
@@ -1013,9 +1010,19 @@
           return '<div class="dev-param-row"><span class="dev-param-row__k">' + label + '</span><span class="dev-param-row__v">' +
             keys.map(function (n) { return esc(n) + ":" + esc(String(map[n])); }).join(" · ") + "</span></div>";
         };
+        var leakRow = "";
+        if (typeof result.has_leakage === "boolean") {
+          var sharedCount = (result.shared_batches || []).length;
+          leakRow = '<div class="dev-param-row"><span class="dev-param-row__k">批次防泄漏检查</span><span class="dev-param-row__v">' +
+            (result.has_leakage
+              ? ('<span style="color:var(--status-red)">发现 ' + sharedCount + " 处跨集批次重叠</span>")
+              : '<span style="color:var(--status-green)">无批次泄漏</span>') +
+            "</span></div>";
+        }
         rows += '<div class="dev-param-list">' +
           '<div class="dev-param-row"><span class="dev-param-row__k">训练集 / 验证集</span><span class="dev-param-row__v">' + esc(String(result.train)) + " / " + esc(String(result.val)) + " 张</span></div>" +
           '<div class="dev-param-row"><span class="dev-param-row__k">比例 / 种子</span><span class="dev-param-row__v">' + Math.round(result.val_ratio * 100) + "% · seed " + esc(String(result.seed)) + "</span></div>" +
+          leakRow +
           byClass("训练按类", result.train_by_class) +
           byClass("验证按类", result.val_by_class) +
         "</div>";
@@ -1039,8 +1046,10 @@
         splitResult.innerHTML = renderSplitCounts({
           train: status.train,
           val: status.val,
-          train_by_class: {},
-          val_by_class: {},
+          train_by_class: status.train_by_class || {},
+          val_by_class: status.val_by_class || {},
+          shared_batches: status.shared_batches || [],
+          has_leakage: status.has_leakage,
           seed: status.seed,
           val_ratio: status.val_ratio,
           problems: status.problems || [],
