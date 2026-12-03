@@ -1,239 +1,228 @@
 /**
- * PhoneVision Lab Web — 学习进度、使用帮助、关于与能力清单。
+ * RePhone AI — 学习进度、使用帮助、关于与能力清单（Phase 4 统一参考文档体系）
  *
- * 第一版不做账号与云同步：进度只保存在本机浏览器 localStorage。
- * "关于"页如实列出能力状态（现有 / 需连接 / 需依赖 / 未验证 / 规划中），
- * 这是产品"不虚构能力"的核心页面之一。
+ * 诚实原则：
+ *   - 进度只保存在本机浏览器 localStorage，无账号、无云同步、无遥测；
+ *   - “关于与能力清单”如实呈现每一项能力的真实状态与未验证边界。
  */
-window.PVL_PAGES = window.PVL_PAGES || {};
+(function () {
+  "use strict";
 
-window.PVL_PAGES.progress = {
-  render: async function (root) {
-    const order = PVL.lessonOrder();
-    const courses = PVL.courses();
-    const completed = PVL.store.completedLessons || [];
-    const doneCount = order.filter(function (id) {
-      return completed.includes(id);
-    }).length;
-    const percent = order.length ? Math.round(doneCount / order.length * 100) : 0;
-    const recent = PVL.store.lastVisited || [];
+  function ico(name, size) {
+    return (window.PVL && PVL.icon) ? PVL.icon(name, size || 14) : "";
+  }
 
-    root.appendChild(PVL.el(
-      '<section class="page-head"><h1>学习进度</h1>' +
-        '<p class="page-lede">进度保存在本机浏览器中，不会上传。清除浏览器数据会重置进度。</p>' +
-      '</section>'
-    ));
+  function capabilityRow(name, status, description) {
+    var esc = PVL.escapeHtml;
+    var badge = {
+      "现有": "badge-success",
+      "环境可用": "badge-success",
+      "需连接手机": "badge-info",
+      "需训练依赖": "badge-warning",
+      "手机端操作": "badge-warning",
+      "手机端执行": "badge-warning",
+      "未全面验证": "badge-warning",
+      "部分接入": "badge-warning",
+      "规划中": "badge-neutral",
+    }[status] || "badge-neutral";
+    return "<tr>" +
+      "<td><strong>" + esc(name) + "</strong></td>" +
+      '<td><span class="badge ' + badge + '">' + esc(status) + "</span></td>" +
+      '<td style="color:var(--text-secondary)">' + esc(description) + "</td>" +
+    "</tr>";
+  }
 
-    root.appendChild(PVL.el(
-      '<section class="card"><div class="card-header">' +
-        '<h2 class="card-title">总体进度</h2></div><div class="card-body">' +
-        '<p class="metric-big">' + doneCount + ' / ' + order.length + ' 课</p>' +
-        '<div class="progress" role="progressbar" aria-valuenow="' + percent +
-          '" aria-valuemin="0" aria-valuemax="100">' +
-          '<div class="progress-bar" style="width:' + percent + '%"></div></div>' +
-        '<p class="field-hint">' + percent + '% 完成</p>' +
-        '</div></section>'
-    ));
+  window.PVL_PAGES = window.PVL_PAGES || {};
 
-    const rows = order.map(function (id, index) {
-      const course = courses[id] || {};
-      const isDone = completed.includes(id);
-      return (
-        '<tr>' +
-          '<td>' + (index + 1) + '</td>' +
-          '<td><a href="#/learn/' + id + '">' + PVL.escapeHtml(course.title || id) + '</a></td>' +
-          '<td>' + PVL.escapeHtml(course.minutes || 10) + ' 分钟</td>' +
-          '<td><span class="badge ' + (isDone ? 'badge-success' : 'badge-neutral') + '">' +
-            (isDone ? '已完成' : '未完成') + '</span></td>' +
-          '<td><a class="btn btn-ghost btn-sm" href="#/learn/' + id + '">' +
-            (isDone ? '复习' : '开始') + '</a></td>' +
-        '</tr>'
-      );
-    }).join("");
+  // ---- 1. 学习进度 ----
+  window.PVL_PAGES.progress = {
+    render: async function (root) {
+      var esc = PVL.escapeHtml;
+      var order = PVL.lessonOrder();
+      var courses = PVL.courses();
+      var completed = PVL.store.completedLessons || [];
+      var doneCount = order.filter(function (id) { return completed.includes(id); }).length;
+      var percent = order.length ? Math.round((doneCount / order.length) * 100) : 0;
+      var recent = PVL.store.lastVisited || [];
 
-    root.appendChild(PVL.el(
-      '<section class="card"><div class="card-header">' +
-        '<h2 class="card-title">课程完成情况</h2></div><div class="card-body">' +
-        '<table class="table"><thead><tr><th>#</th><th>课程</th><th>时长</th>' +
-        '<th>状态</th><th></th></tr></thead><tbody>' + rows + '</tbody></table>' +
-        '</div></section>'
-    ));
+      var rows = order.map(function (id, index) {
+        var course = courses[id] || {};
+        var isDone = completed.includes(id);
+        return "<tr>" +
+          '<td class="mono" style="color:var(--text-tertiary)">' + String(index + 1).padStart(2, "0") + "</td>" +
+          '<td><a href="#/learn/' + esc(id) + '">' + esc(course.title || id) + "</a></td>" +
+          '<td class="mono" style="color:var(--text-secondary)">' + esc(String(course.minutes || 10)) + " 分钟</td>" +
+          '<td><span class="badge ' + (isDone ? "badge-success" : "badge-neutral") + '">' + (isDone ? "已完成" : "未完成") + "</span></td>" +
+          '<td style="text-align:right"><a class="btn btn-ghost btn-xs" href="#/learn/' + esc(id) + '">' + (isDone ? "复习" : "开始") + "</a></td>" +
+        "</tr>";
+      }).join("");
 
-    const pageNames = {
-      lab: "实验台 · 手机与实时视觉",
-      dataset: "数据集工作区",
-      train: "模型训练",
-      deploy: "手机部署与推理",
-      hardware: "硬件联动",
-      performance: "性能分析",
-    };
-    const recentHtml = recent.length
-      ? recent.map(function (item) {
-          const when = item.at ? new Date(item.at) : null;
-          const stamp = when && !isNaN(when.getTime())
-            ? when.toLocaleString("zh-CN", { hour12: false }) : "";
-          return '<li><a href="#/' + PVL.escapeHtml(item.page) + '">' +
-            PVL.escapeHtml(pageNames[item.page] || item.page) + '</a>' +
-            '<span class="kv-hint">' + PVL.escapeHtml(stamp) + '</span></li>';
-        }).join("")
-      : '<li class="kv-hint">还没有访问过实验页面</li>';
+      var pageNames = {
+        devices: "设备管理",
+        lab: "视觉实验室",
+        dataset: "数据集工作区",
+        train: "模型训练",
+        deploy: "手机部署与推理",
+        hardware: "硬件联动",
+        performance: "性能分析",
+      };
+      var recentRows = recent.length
+        ? recent.map(function (item) {
+            var when = item.at ? new Date(item.at) : null;
+            var stamp = when && !isNaN(when.getTime()) ? when.toLocaleString("zh-CN", { hour12: false }) : "";
+            return '<div class="dev-param-row">' +
+              '<a href="#/' + esc(item.page) + '" style="color:var(--text-primary);font-weight:500">' + esc(pageNames[item.page] || item.page) + "</a>" +
+              '<span class="dev-param-row__v" style="color:var(--text-tertiary)">' + esc(stamp) + "</span>" +
+            "</div>";
+          }).join("")
+        : '<p class="field-hint">尚未记录近期访问的工作台页面。</p>';
 
-    root.appendChild(PVL.el(
-      '<section class="card"><div class="card-header">' +
-        '<h2 class="card-title">最近访问的实验</h2></div><div class="card-body">' +
-        '<ul class="kv-list">' + recentHtml + '</ul>' +
-        '</div></section>'
-    ));
+      root.innerHTML =
+        '<div class="doc-page">' +
+          '<section class="page-head">' +
+            '<div class="page-head__row">' +
+              "<div><h1>学习进度与访问记录</h1>" +
+              '<p class="page-lede">进度仅保存在本机浏览器 localStorage 中，不上传云端。清除浏览器存储将重置本地记录。</p></div>' +
+              '<a class="btn btn-secondary btn-sm" href="#/learn">' + ico("book", 13) + " 前往学习中心</a>" +
+            "</div>" +
+          "</section>" +
 
-    root.appendChild(PVL.el(
-      '<section class="card"><div class="card-header">' +
-        '<h2 class="card-title">后续规划（第一版不做）</h2></div><div class="card-body">' +
-        '<ul class="goal-list">' +
-          '<li>账号系统与云端同步（需要服务器，与"完全本地"定位冲突）</li>' +
-          '<li>班级与教师管理（需要后端与权限体系）</li>' +
-          '<li>多设备同时连接（当前一次连接一部手机）</li>' +
-          '<li>目标检测、图像分割（当前只做图像分类）</li>' +
-        '</ul>' +
-        '<p class="field-hint">这些能力不影响第一版落地，列入后续版本评估。</p>' +
-        '</div></section>'
-    ));
-  },
-};
+          '<div class="doc-summary-grid">' +
+            '<div class="doc-summary-cell"><span class="doc-summary-cell__k">已完成课程</span><span class="doc-summary-cell__v">' + doneCount + " / " + order.length + " 课</span></div>" +
+            '<div class="doc-summary-cell"><span class="doc-summary-cell__k">完成比例</span><span class="doc-summary-cell__v">' + percent + "%</span></div>" +
+            '<div class="doc-summary-cell"><span class="doc-summary-cell__k">最近访问工作台</span><span class="doc-summary-cell__v">' + recent.length + " 条记录</span></div>" +
+          "</div>" +
 
-window.PVL_PAGES.help = {
-  render: async function (root) {
-    root.appendChild(PVL.el(
-      '<section class="page-head"><h1>使用帮助</h1>' +
-        '<p class="page-lede">按顺序做，遇到问题先看对应的排查表。</p></section>'
-    ));
+          '<section class="doc-section">' +
+            '<div class="doc-section__head"><span class="doc-section__title">' + ico("checkCircle", 14) + " 课程完成明细</span></div>" +
+            '<div class="doc-surface">' +
+              '<table class="table"><thead><tr><th style="width:48px">#</th><th>课程名称</th><th style="width:92px">预计时长</th><th style="width:96px">状态</th><th style="width:76px"></th></tr></thead>' +
+              "<tbody>" + rows + "</tbody></table>" +
+            "</div>" +
+          "</section>" +
 
-    root.appendChild(PVL.el(
-      '<section class="card"><div class="card-header">' +
-        '<h2 class="card-title">第一次使用：五步走</h2></div><div class="card-body">' +
-        '<ol class="step-list">' +
-          '<li class="step-item"><span class="step-num">1</span><span>' +
-            '确认电脑与旧手机在<strong>同一个 Wi-Fi</strong> 下（不是 4G/5G，也不是访客网络隔离）。</span></li>' +
-          '<li class="step-item"><span class="step-num">2</span><span>' +
-            '手机打开 PhoneVision Lab App，点击<strong>开始推流</strong>，记下界面上显示的 IP（默认端口 8080）。</span></li>' +
-          '<li class="step-item"><span class="step-num">3</span><span>' +
-            '在<a href="#/lab">实验台</a>填入该 IP 与端口，点击连接。连接成功后会看到实时画面与三个帧率。</span></li>' +
-          '<li class="step-item"><span class="step-num">4</span><span>' +
-            '在<a href="#/dataset">数据集工作区</a>创建数据集与类别，回到实验台或数据集页采集图片；每个类别至少拍 2 个批次。</span></li>' +
-          '<li class="step-item"><span class="step-num">5</span><span>' +
-            '执行数据体检与划分，然后到<a href="#/train">模型训练</a>开始训练，训练完成后导出模型包。</span></li>' +
-        '</ol></div></section>'
-    ));
+          '<section class="doc-section">' +
+            '<div class="doc-section__head"><span class="doc-section__title">' + ico("activity", 14) + " 最近访问的实验工作台</span></div>" +
+            '<div class="doc-surface doc-surface--padded"><div class="dev-param-list">' + recentRows + "</div></div>" +
+          "</section>" +
 
-    root.appendChild(PVL.el(
-      '<section class="card"><div class="card-header">' +
-        '<h2 class="card-title">常见问题</h2></div><div class="card-body">' +
-        '<table class="table"><thead><tr><th>现象</th><th>原因与处理</th></tr></thead><tbody>' +
-        '<tr><td>连接提示"无法连接手机"</td>' +
-        '<td>依次检查：手机是否已点开始推流；IP 是否填成示例 IP；电脑与手机是否同一网段；Windows 防火墙是否拦截了 Python。</td></tr>' +
-        '<tr><td>连接成功但画面不动</td>' +
-        '<td>看状态是否变成"重连中"：手机可能停止推流或被系统杀掉后台，回 App 重新开始推流。</td></tr>' +
-        '<tr><td>采集提示"摄像头还没有送出新的画面"</td>' +
-        '<td>手机帧率较低时连续点击会取到同一帧，稍等再点；这是为了避免同一帧重复入库。</td></tr>' +
-        '<tr><td>训练按钮不可用</td>' +
-        '<td>页面会显示缺少什么：通常是未安装训练依赖（requirements-train.txt）或数据集尚未划分。按页面提示处理。</td></tr>' +
-        '<tr><td>导出一致性校验不通过</td>' +
-        '<td>说明量化或转换出了问题，系统会拒绝导出。可尝试调整输入尺寸后重新训练导出。</td></tr>' +
-        '<tr><td>硬件命令显示"已接收"但灯不亮</td>' +
-        '<td>"已接收"只代表控制器收到命令，不代表执行完成。请目视确认；需要"已执行"回执才会显示已执行。</td></tr>' +
-        '<tr><td>性能页很多项目显示"—"</td>' +
-        '<td>"—"表示未采集，不代表 0。手机推理与功耗数据尚未接入电脑端，因此不显示数值。</td></tr>' +
-        '</tbody></table></div></section>'
-    ));
+          '<section class="doc-section">' +
+            '<div class="doc-section__head"><span class="doc-section__title">版本边界（当前版本不做）</span></div>' +
+            '<div class="doc-surface doc-surface--padded">' +
+              '<ul class="goal-list">' +
+                "<li>账号系统与云端同步（与纯本地隐私优先定位不符）</li>" +
+                "<li>多设备集群同时接入（当前一次连接一部旧手机）</li>" +
+                "<li>目标检测、实例分割与 YOLO 训练（当前仅支持 MobileNetV3Small 图像分类）</li>" +
+                "<li>网页端自动推送模型至手机（需手动传输并在手机 App 导入）</li>" +
+              "</ul>" +
+            "</div>" +
+          "</section>" +
+        "</div>";
+    },
+  };
 
-    root.appendChild(PVL.el(
-      '<div class="banner banner-warning">' +
-        '<strong>网络边界说明</strong>' +
-        '<p>手机推流没有身份认证，同一局域网内任何人都能拉流；网页服务默认只监听本机 127.0.0.1。' +
-        '如需同一 Wi-Fi 下的其他设备访问网页，需要显式以 0.0.0.0 启动，并只在可信网络中使用。</p>' +
-      '</div>'
-    ));
-  },
-};
+  // ---- 2. 使用帮助 ----
+  window.PVL_PAGES.help = {
+    render: async function (root) {
+      root.innerHTML =
+        '<div class="doc-page">' +
+          '<section class="page-head">' +
+            '<div class="page-head__row">' +
+              "<div><h1>使用帮助与故障排查</h1>" +
+              '<p class="page-lede">从连接第一部旧手机到导出离线分类模型，遇到异常按现象对照下方排查表处理。</p></div>' +
+              '<a class="btn btn-secondary btn-sm" href="#/devices">' + ico("smartphone", 13) + " 前往设备管理</a>" +
+            "</div>" +
+          "</section>" +
 
-window.PVL_PAGES.about = {
-  render: async function (root) {
-    let env = null;
-    try {
-      env = await PVL.api("/api/train/environment");
-    } catch (error) {
-      env = null;
-    }
+          '<section class="doc-section">' +
+            '<div class="doc-section__head"><span class="doc-section__title">' + ico("layers", 14) + " 快速上手：五步闭环</span></div>" +
+            '<ol class="dp-step-list">' +
+              '<li class="dp-step-row"><span class="dp-step-row__idx">1</span><div><div class="dp-step-row__title">同局域网 Wi-Fi 准备</div><div class="dp-step-row__body">确认电脑与旧手机连接至同一 Wi-Fi（关闭 AP 隔离，避免访客网络或蜂窝流量）。</div></div></li>' +
+              '<li class="dp-step-row"><span class="dp-step-row__idx">2</span><div><div class="dp-step-row__title">旧手机开启视频推流</div><div class="dp-step-row__body">在旧手机启动 PhoneVision Lab App，点击“开始推流”并记下界面显示的局域网 IP（默认端口 8080）。</div></div></li>' +
+              '<li class="dp-step-row"><span class="dp-step-row__idx">3</span><div><div class="dp-step-row__title">接入视觉实验室验证画面</div><div class="dp-step-row__body">在 <a href="#/devices">设备管理</a> 或 <a href="#/lab">视觉实验室</a> 填写 IP 连接；手边无手机时可先加载内置本地示例图体验 5 种 OpenCV 模式。</div></div></li>' +
+              '<li class="dp-step-row"><span class="dp-step-row__idx">4</span><div><div class="dp-step-row__title">分批次采集并划分数据集</div><div class="dp-step-row__body">在 <a href="#/dataset">数据集工作区</a> 建立至少 2 个类别，每类至少分 2 个独立批次采集，通过体检后执行按批次划分。</div></div></li>' +
+              '<li class="dp-step-row"><span class="dp-step-row__idx">5</span><div><div class="dp-step-row__title">本地训练、导出并导入手机</div><div class="dp-step-row__body">在 <a href="#/train">模型训练</a> 完成本地主机训练并导出 <code>.pvlmodel.zip</code>，再按 <a href="#/deploy">端侧部署</a> 清单手动导入手机离线推理。</div></div></li>' +
+            "</ol>" +
+          "</section>" +
 
-    root.appendChild(PVL.el(
-      '<section class="page-head"><h1>关于与能力清单</h1>' +
-        '<p class="page-lede">这一页如实说明每个能力的真实状态，不把未验证的功能说成可用。</p>' +
-      '</section>'
-    ));
+          '<section class="doc-section">' +
+            '<div class="doc-section__head"><span class="doc-section__title">' + ico("alertTriangle", 14) + " 常见问题排查表</span></div>" +
+            '<div class="doc-surface">' +
+              '<table class="table">' +
+                '<thead><tr><th style="width:220px">异常现象</th><th>原因与处理建议</th></tr></thead><tbody>' +
+                '<tr><td><strong>无法连接旧手机</strong></td><td>依次检查：手机 App 是否点击开始推流；IP 是否误填占位示例；电脑与手机是否同一子网；Windows 防火墙是否放行 Python 本地服务。</td></tr>' +
+                '<tr><td><strong>已连接但画面冻结</strong></td><td>查看顶栏与设备状态是否进入“重连中”或“画面中断”：旧手机息屏或切后台可能暂停相机推流，请保持 App 在前台并点“重连”。</td></tr>' +
+                '<tr><td><strong>采集提示“无新画面”</strong></td><td>系统内置帧号去重以防同一帧重复写入数据集；手机帧率偏低时请稍候或调大连续采集间隔。</td></tr>' +
+                '<tr><td><strong>开始训练按钮禁用</strong></td><td>查看模型训练页左侧前置检查清单：常见原因为未安装 TensorFlow（<code>requirements-train.txt</code>）或数据集尚未生成 <code>split.json</code>。</td></tr>' +
+                '<tr><td><strong>导出一致性校验不通过</strong></td><td>说明 TFLite float16 转换误差超出阈值，系统主动拒绝产出有缺陷模型包；建议调整输入尺寸或补充训练样本后重训导出。</td></tr>' +
+                '<tr><td><strong>硬件命令“已接收”但灯不亮</strong></td><td><code>received</code> 仅表示 ESP32 收到数据包，不代表物理发光；LED 无物理回读传感器，请目视核验连线与供电。</td></tr>' +
+                '<tr><td><strong>性能分析多项显示“— 未采集”</strong></td><td>“— 未采集”不等于 0。当前仅主机传输帧率实测接入，手机端推理、硬件执行耗时尚未上报，功耗固定“不支持”。</td></tr>' +
+                "</tbody>" +
+              "</table>" +
+            "</div>" +
+          "</section>" +
 
-    root.appendChild(PVL.el(
-      '<section class="card"><div class="card-header">' +
-        '<h2 class="card-title">能力状态</h2></div><div class="card-body">' +
-        '<table class="table"><thead><tr><th>模块</th><th>状态</th><th>真实说明</th></tr></thead><tbody>' +
-        capabilityRow("手机推流与实时画面", "需连接手机",
-          "Android App 通过局域网推送 MJPEG 流，本地服务解析后提供单帧画面。尚未在全部机型上验收。") +
-        capabilityRow("五种视觉模式", "现有",
-          "原始 / 灰度 / Canny / HSV / 轮廓，复用桌面客户端同一套 OpenCV 实现。") +
-        capabilityRow("数据集管理", "现有",
-          "创建/打开、类别管理、按批次采集、体检、按批次划分训练/验证集。") +
-        capabilityRow("模型训练", env && env.ready ? "环境可用" : "需训练依赖",
-          env && env.ready
-            ? ("已检测到 TensorFlow " + PVL.escapeHtml(env.tensorflow_version || "") +
-               (env.gpu ? "，检测到 GPU" : "，未检测到 GPU（将使用 CPU，不承诺加速）"))
-            : "未检测到 TensorFlow，无法训练。安装后刷新页面即可。") +
-        capabilityRow("模型导出", "需训练依赖",
-          "Keras 转 TFLite float16，并用固定样本做一致性校验；不通过则拒绝导出。") +
-        capabilityRow("手机本机推理", "手机端操作",
-          "在 Android App 导入 .pvlmodel.zip 后离线推理。网页端不能自动推送模型。") +
-        capabilityRow("硬件联动", "未全面验证",
-          "可连接 ESP32 控制器发送 LED 命令并查看四态回执；真机端到端链路尚未完成全面验收。舵机/电机未实现。") +
-        capabilityRow("自动控制", "手机端执行",
-          "自动联动规则在手机端运行；电脑端没有分类结果来源，因此网页端不提供开关。") +
-        capabilityRow("性能分析", "部分接入",
-          "采集/接收/显示帧率与丢帧为真实数据；手机推理帧率、各阶段耗时、硬件耗时、功耗均未接入，显示“未采集”。") +
-        '</tbody></table></div></section>'
-    ));
+          '<div class="dev-note-line"><strong>网络安全边界</strong>：手机局域网推流无身份认证，请仅在可信局域网使用；本地 Web 服务默认仅监听回环地址 <code>127.0.0.1</code>，且不向外部发起任何网络请求。</div>' +
+        "</div>";
+    },
+  };
 
-    root.appendChild(PVL.el(
-      '<section class="card"><div class="card-header">' +
-        '<h2 class="card-title">运行环境</h2></div><div class="card-body">' +
-        '<ul class="kv-list">' +
-          '<li><span>界面语言</span><span class="kv-hint">简体中文（英文结构已预留）</span></li>' +
-          '<li><span>数据存储</span><span class="kv-hint">本机浏览器 localStorage + 本地数据集目录</span></li>' +
-          '<li><span>账号与遥测</span><span class="kv-hint">无账号、无云端、无遥测</span></li>' +
-          '<li><span>训练依赖</span><span class="kv-hint">' +
-            (env && env.ready ? '已就绪' : '未安装（requirements-train.txt）') + '</span></li>' +
-        '</ul></div></section>'
-    ));
+  // ---- 3. 关于与能力清单 ----
+  window.PVL_PAGES.about = {
+    render: async function (root) {
+      var esc = PVL.escapeHtml;
+      var env = null;
+      try {
+        env = await PVL.api("/api/train/environment");
+      } catch (error) {
+        env = null;
+      }
 
-    root.appendChild(PVL.el(
-      '<div class="banner banner-info">' +
-        '<strong>与现有项目的关系</strong>' +
-        '<p>网页版是 PhoneVision Lab 的新客户端，与 PySide6 桌面客户端、Android App 并列。' +
-        '训练、数据集、硬件与性能逻辑都直接调用 pc-client 中已有的 Python 模块，不复制第二套实现。</p>' +
-      '</div>'
-    ));
-  },
-};
+      root.innerHTML =
+        '<div class="doc-page">' +
+          '<section class="page-head">' +
+            '<div class="page-head__row">' +
+              "<div><h1>关于 RePhone AI 与能力清单</h1>" +
+              '<p class="page-lede">如实声明平台每一项模块的当前状态与工程边界，绝不将未实现或未验证能力包装为已就绪。</p></div>' +
+              '<a class="btn btn-secondary btn-sm" href="/welcome.html">项目概览页 ↗</a>' +
+            "</div>" +
+          "</section>" +
 
-function capabilityRow(name, status, description) {
-  const badge = {
-    "现有": "badge-success",
-    "环境可用": "badge-success",
-    "需连接手机": "badge-info",
-    "需训练依赖": "badge-warning",
-    "手机端操作": "badge-warning",
-    "手机端执行": "badge-warning",
-    "未全面验证": "badge-warning",
-    "部分接入": "badge-warning",
-  }[status] || "badge-neutral";
-  return (
-    '<tr><td>' + PVL.escapeHtml(name) + '</td>' +
-    '<td><span class="badge ' + badge + '">' + PVL.escapeHtml(status) + '</span></td>' +
-    '<td>' + PVL.escapeHtml(description) + '</td></tr>'
-  );
-}
+          '<section class="doc-section">' +
+            '<div class="doc-section__head"><span class="doc-section__title">' + ico("shield", 14) + " 模块真实能力矩阵</span></div>" +
+            '<div class="doc-surface">' +
+              '<table class="table">' +
+                '<thead><tr><th style="width:170px">功能模块</th><th style="width:116px">当前状态</th><th>真实实现与边界说明</th></tr></thead><tbody>' +
+                capabilityRow("旧手机 MJPEG 推流", "需连接手机", "Android App 通过局域网 Camera2 + NanoHTTPD 推送 MJPEG 流，本地服务串行解析为单帧接口。尚未在全部老旧机型逐台验收。") +
+                capabilityRow("OpenCV 五种视觉模式", "现有", "原始 / 灰度 / Canny 边缘 / HSV 颜色 / 轮廓（外接框与质心），复用 pc-client 同一套 OpenCV 实现；无真机时支持本地示例图离线滤波演练。") +
+                capabilityRow("分类数据集与批次划分", "现有", "创建/切换、类别管理、单次与连续采集、完整性体检与按批次划分 split.json。不包含目标检测标注框功能。") +
+                capabilityRow("本地模型训练", env && env.ready ? "环境可用" : "需训练依赖",
+                  env && env.ready
+                    ? ("运行于本地计算主机（非手机）。已检测到 TensorFlow " + (env.tensorflow_version || "") + (env.gpu ? "，检测到 GPU" : "，未检测到 GPU（CPU 训练，不承诺加速）") + "。")
+                    : "运行于本地计算主机（非手机）。本机尚未安装 TensorFlow（requirements-train.txt），安装后刷新即可启用 MobileNetV3Small 迁移学习。") +
+                capabilityRow("TFLite 导出与一致性校验", "需训练依赖", "将 Keras 模型转为 TFLite float16，并用固定验证样本比对 max_abs_error ≤ 0.05 且 Top-1 ≥ 98%；不通过则拒绝产出模型包。") +
+                capabilityRow("手机本机离线推理", "手机端操作", "需将 .pvlmodel.zip 手动拷贝至旧手机并在 App 内导入，使用 TFLite 2.16.1（CPU 默认）离线推理。网页端不支持自动推送部署。") +
+                capabilityRow("ESP32 硬件联动", "未全面验证", "支持真实局域网 ESP32 HTTP /control 与软件模拟设备四态演练（sent/received/executed/failed）。真机物理点亮链路待全面验收；舵机/电机未开放。") +
+                capabilityRow("自动联动规则", "手机端执行", "自动规则（连续确认/滞回/冷却）仅在手机端运行；主机端无分类推理输入，网页不提供虚假开关。") +
+                capabilityRow("性能分析与报告导出", "部分接入", "主机传输帧率（手机采集/主机接收/视口显示/丢帧）为实测数据并支持 CSV/TXT/JSON 导出；手机推理耗时、硬件执行耗时未接入显示“未采集”，功耗固定“不支持”。") +
+                "</tbody>" +
+              "</table>" +
+            "</div>" +
+          "</section>" +
+
+          '<section class="doc-section">' +
+            '<div class="doc-section__head"><span class="doc-section__title">' + ico("server", 14) + " 运行环境与架构关系</span></div>" +
+            '<div class="doc-surface doc-surface--padded">' +
+              '<div class="dev-param-list">' +
+                '<div class="dev-param-row"><span class="dev-param-row__k">产品名称与底层引擎</span><span class="dev-param-row__v">RePhone AI · Edge AI Studio（PhoneVision Lab 引擎）</span></div>' +
+                '<div class="dev-param-row"><span class="dev-param-row__k">服务地址与隐私策略</span><span class="dev-param-row__v">127.0.0.1 纯本地 · 无账号 · 无云端 · 无外部 CDN</span></div>' +
+                '<div class="dev-param-row"><span class="dev-param-row__k">训练依赖状态</span><span class="dev-param-row__v">' + (env && env.ready ? ("TensorFlow " + esc(env.tensorflow_version || "已就绪")) : "未安装（requirements-train.txt）") + "</span></div>" +
+                '<div class="dev-param-row"><span class="dev-param-row__k">本地持久化</span><span class="dev-param-row__v">浏览器 localStorage + %LOCALAPPDATA%\\PhoneVisionLab</span></div>' +
+              "</div>" +
+              '<p class="field-hint" style="margin-top:10px">Web 工作台与 PySide6 桌面客户端、Android App 并列，直接复用 pc-client 同一套 Python 数据集、训练、导出、硬件与性能模块，保持磁盘格式与协议完全一致。</p>' +
+            "</div>" +
+          "</section>" +
+        "</div>";
+    },
+  };
+})();

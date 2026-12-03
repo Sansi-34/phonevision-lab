@@ -1,589 +1,544 @@
 /**
- * PhoneVision Lab Web — 硬件联动页。
+ * RePhone AI — 硬件联动工作台（Phase 4：软硬件四节点协同 + 命令四态回执）
  *
- * 目标：把"命令四态"做成可核对的时序，而不是一个成功/失败开关。
- *   先手动验证（LED 开 / 关 / 亮度），再看事件记录，最后理解自动控制为什么在手机端。
+ * 布局结构：
+ *   - 上下文工作流衔接条（+ 第 7 课原理参考）
+ *   - 顶部工具栏：连接状态徽章、真机未全面验证说明、快速切回真机/断开
+ *   - 软件模拟设备显式隔离警示条（模拟态常驻）
+ *   - 左/主区：
+ *       1. RePhone AI 四节点协同拓扑蓝图（Android 手机 ⇢ 本地主机 ── ESP32/模拟 ── LED0 执行器）
+ *       2. 手动命令执行台（LED 开 / LED 关 / 停止 / 查询状态 / 亮度 0-255）
+ *       3. 命令四态图例 + 实时事件回执时序表
+ *   - 右栏（308px）：控制器连接配置、执行器 LED 状态、自动联动边界说明（手机端执行，无假开关）
  *
- * 数据来源（全部来自后端真实回执）：
- *   GET  /api/hardware/status   连接状态 / LED 状态 / 最近验证时间 / 可用动作
- *   POST /api/hardware/connect  连接（真实控制器或模拟设备）
- *   POST /api/hardware/disconnect
- *   POST /api/hardware/send     发送命令 → 返回 {event:{time,action,status,rtt_ms,message,simulated}}
- *   GET  /api/hardware/events   事件记录（每 2 秒轮询）
- *
- * 诚实边界（这一页最容易造假，逐条写死）：
- *   - 命令四态严格按回执分级：已发送(info) / 已接收(primary) / 已执行(success) / 失败(danger)；
- *     没有 received 回执时绝不显示"已执行"。
- *   - LED 固件只回 received，不确认灯是否真的发光：此时 LED 状态区显示
- *     "设备未确认执行，请目视确认"，绝不显示"LED 已点亮"。
- *   - 只有 led_state_known && led_on 才显示"已点亮"；否则"状态未知/已熄灭"。
- *   - 自动控制不放假开关：规则在手机端执行，电脑端没有分类结果来源。
- *   - 未连接时所有控制按钮禁用，并同时写明原因。
+ * 诚实边界：
+ *   - 严格区分真实 ESP32 控制器与软件模拟设备；
+ *   - 严格展示 sent / received / executed / failed 四态，绝不将发送或已接收等同于硬件已执行；
+ *   - LED 固件只回 received 时明确标注“状态未知，请目视确认”。
  */
-window.PVL_PAGES = window.PVL_PAGES || {};
+(function () {
+  "use strict";
 
-window.PVL_PAGES.hardware = {
-  render: async function (root) {
-    const POLL_MS = 2000;
-    const MIN_SEND_MS = 400;          // "发送中"最短停留时间，避免闪烁
-    const DEFAULT_PORT = 8081;
+  function ico(name, size) {
+    return (window.PVL && PVL.icon) ? PVL.icon(name, size || 14) : "";
+  }
 
-    // 命令四态 → 徽标类名（文字 + 色块同时出现，绝不只放色点）
-    const STATUS_BADGE = {
-      sent: "badge-info",
-      received: "badge-primary",
-      executed: "badge-success",
-      failed: "badge-danger",
-    };
-    const STATUS_LABELS = {
-      sent: "已发送",
-      received: "已接收",
-      executed: "已执行",
-      failed: "失败",
-      info: "信息",
-      warning: "注意",
-      error: "错误",
-    };
+  function bp(kind, tone) {
+    return (window.PVL && PVL.blueprint) ? PVL.blueprint(kind, tone) : "";
+  }
 
-    let disposed = false;
-    let status = null;
-    let events = [];
-    let simulatedBanner = null;
-    let renderedEventCount = 0;
-    let timer = null;
-    const sending = {};               // action → true 时按钮显示"发送中"
+  function wfBar() {
+    return (window.PVL && PVL.workflowBar) ? PVL.workflowBar("hardware") : "";
+  }
 
-    // ------------------------------------------------------------------
-    // 小工具
-    // ------------------------------------------------------------------
+  function logLine(level, src, msg) {
+    if (window.PVL && PVL.log) PVL.log(level, src, msg);
+  }
 
-    function statusBadge(statusValue) {
-      const cls = STATUS_BADGE[statusValue] || "badge-neutral";
-      const label = STATUS_LABELS[statusValue] || statusValue || "未知";
-      return '<span class="badge ' + cls + '">' + PVL.escapeHtml(label) + "</span>";
-    }
+  window.PVL_PAGES = window.PVL_PAGES || {};
 
-    function formatRtt(value) {
-      if (value === null || value === undefined) return "—";
-      return PVL.escapeHtml(String(value)) + '<span class="metric-unit"> ms</span>';
-    }
+  window.PVL_PAGES.hardware = {
+    render: async function (root) {
+      var esc = PVL.escapeHtml;
+      var POLL_MS = 2000;
+      var MIN_SEND_MS = 400;
+      var DEFAULT_PORT = 8081;
 
-    // ------------------------------------------------------------------
-    // 页面骨架
-    // ------------------------------------------------------------------
+      var STATUS_BADGE = {
+        sent: "badge-info",
+        received: "badge-warning",
+        executed: "badge-success",
+        failed: "badge-danger",
+      };
+      var STATUS_LABELS = {
+        sent: "sent · 已发送",
+        received: "received · 已接收",
+        executed: "executed · 已执行",
+        failed: "failed · 失败",
+        info: "系统信息",
+        warning: "注意",
+        error: "错误",
+      };
 
-    root.appendChild(PVL.el(
-      '<section class="page-head">' +
-        "<h1>硬件联动</h1>" +
-        '<p class="page-lede">' +
-          "用电脑端手动发送命令，验证 ESP32 控制器与 LED 的链路是否通。" +
-          "命令有四种状态，界面只显示控制器真实回执的那一档。" +
-        "</p>" +
-      "</section>"
-    ));
+      var disposed = false;
+      var status = null;
+      var deviceStatus = null;
+      var events = [];
+      var timer = null;
+      var pollInFlight = false;
+      var sending = {};
 
-    // 顶部常驻警告：真机链路未完成端到端验证
-    root.appendChild(PVL.el(
-      '<div class="banner banner-warning" id="hw-warning">' +
-        "<strong>ESP32 / LED 真机链路尚未完成端到端验证</strong>" +
-        "<p>控制协议与固件已经实现，网页端可以连接控制器并发送命令、查看四态回执，" +
-        "但“网页发命令 → 控制器执行 → LED 物理点亮”这条完整链路还没有在真实硬件上全面验收。</p>" +
-        "<p>本页不代替真机验收：请按事件记录里的真实状态判断，不要假设命令一定生效。</p>" +
-      "</div>"
-    ));
+      function statusBadge(val) {
+        var cls = STATUS_BADGE[val] || "badge-neutral";
+        var label = STATUS_LABELS[val] || val || "未知";
+        return '<span class="badge ' + cls + '">' + esc(label) + "</span>";
+      }
 
-    // 模拟设备警示（勾选模拟时插入到警告横幅之后）
-    simulatedBanner = PVL.el(
-      '<div class="banner banner-danger" id="hw-simulated-banner" hidden>' +
-        "<strong>模拟设备 · 不会驱动真实硬件</strong>" +
-        "<p>当前连接的是软件模拟设备，只验证命令链路与界面逻辑，LED 不会亮，也不代表真机可用。</p>" +
-        '<div class="banner-actions">' +
-        '<button class="btn btn-secondary btn-sm" type="button" id="hw-back-to-real">切回真实设备</button>' +
-        "</div>" +
-      "</div>"
-    );
-    root.appendChild(simulatedBanner);
+      function formatRtt(val) {
+        if (val === null || val === undefined) return '<span class="metric-unavailable">—</span>';
+        return '<span class="mono">' + esc(String(val)) + " ms</span>";
+      }
 
-    // ---- 连接卡片 ----
-    const connectCard = PVL.el(
-      '<section class="card">' +
-        '<div class="card-header">' +
-          '<h2 class="card-title">控制器连接</h2>' +
-          '<span id="hw-conn-badge"></span>' +
-        "</div>" +
-        '<div class="card-body">' +
-          '<div class="field-grid">' +
-            '<div class="field">' +
-              '<label class="field-label" for="hw-host">控制器地址（ESP32 的 IP）</label>' +
-              '<input class="field-input" id="hw-host" type="text" placeholder="例如 192.168.1.50" ' +
-                'autocomplete="off" spellcheck="false">' +
-              '<p class="field-hint">ESP32 需要先烧录固件，并与电脑连同一个 Wi-Fi。</p>' +
+      root.innerHTML =
+        '<div class="studio-ide" id="hw-ide">' +
+          wfBar() +
+
+          // ---- 顶部工具栏 ---- //
+          '<div class="studio-toolbar">' +
+            '<div class="studio-toolbar__group">' +
+              '<span class="studio-toolbar__title">软硬件协同与执行器联调</span>' +
+              '<span id="hw-conn-badge"><span class="badge badge-neutral">未连接</span></span>' +
+              '<span class="badge badge-neutral" title="协议与固件已实现，但完整真机物理点亮链路尚未全面验收">真机链路待全面验收</span>' +
             "</div>" +
-            '<div class="field">' +
-              '<label class="field-label" for="hw-port">端口</label>' +
-              '<input class="field-input" id="hw-port" type="number" min="1" max="65535" step="1" value="8081">' +
-              '<p class="field-hint">默认 8081。</p>' +
+            '<div class="studio-toolbar__group">' +
+              '<button class="btn btn-ghost btn-xs" type="button" id="hw-refresh-btn">' + ico("refresh", 12) + " 刷新</button>" +
+              '<a class="btn btn-secondary btn-xs" href="#/devices">' + ico("smartphone", 12) + " 设备管理</a>" +
             "</div>" +
           "</div>" +
-          '<div class="field">' +
-            '<label class="field-check">' +
-              '<input type="checkbox" id="hw-simulated">' +
-              "<span>使用模拟设备演练（不驱动真实硬件）</span>" +
-            '</label>' +
-            '<p class="field-hint">勾选后只走软件链路：可以练习命令四态与事件记录，但 LED 不会亮。</p>' +
-          '</div>' +
-          '<div class="banner-actions">' +
-            '<button class="btn btn-primary" type="button" id="hw-connect">连接</button>' +
-            '<button class="btn btn-secondary" type="button" id="hw-disconnect" disabled>断开</button>' +
-            '<span class="field-hint" id="hw-conn-reason"></span>' +
-          "</div>" +
-        '</div>' +
-      "</section>"
-    );
-    root.appendChild(connectCard);
 
-    // ---- LED 当前状态 ----
-    const ledCard = PVL.el(
-      '<section class="card">' +
-        '<div class="card-header">' +
-          '<h2 class="card-title">LED 当前状态</h2>' +
-          '<span id="hw-led-badge"></span>' +
-        "</div>" +
-        '<div class="card-body">' +
-          '<p id="hw-led-text" class="kv-text">正在读取状态…</p>' +
-          '<ul class="kv-list">' +
-            "<li><span>最近一次手动验证</span><span id=\"hw-verified\">—</span></li>" +
-            "<li><span>控制目标</span><span id=\"hw-target\">—</span></li>" +
-          '</ul>' +
-        '</div>' +
-      '</section>'
-    );
-    root.appendChild(ledCard);
-
-    // ---- 手动控制 ----
-    const controlCard = PVL.el(
-      '<section class="card">' +
-        '<div class="card-header"><h2 class="card-title">手动控制</h2></div>' +
-        '<div class="card-body">' +
-          '<div class="banner-actions">' +
-            '<button class="btn btn-primary" type="button" id="hw-led-on">LED 开</button>' +
-            '<button class="btn btn-secondary" type="button" id="hw-led-off">LED 关</button>' +
-            '<button class="btn btn-secondary" type="button" id="hw-stop">停止</button>' +
-            '<span class="field-hint" id="hw-control-reason"></span>' +
-          "</div>" +
-          '<div class="field">' +
-            '<label class="field-label" for="hw-brightness">亮度（0–255）</label>' +
-            '<div class="slider-row">' +
-              '<input class="slider" id="hw-brightness" type="range" min="0" max="255" step="1" value="128">' +
-              '<output class="mono" id="hw-brightness-value" for="hw-brightness">128</output>' +
+          // ---- 软件模拟设备隔离警示条 ---- //
+          '<div class="hw-sim-strip" id="hw-simulated-banner" hidden>' +
+            '<div class="row" style="gap:8px">' +
+              ico("alertTriangle", 14) +
+              "<span><strong>当前为软件模拟设备（非真实硬件）</strong> — 仅用于演练命令四态与事件回执，不会驱动物理 LED，也不代表真机可用。</span>" +
             "</div>" +
-            '<p class="field-hint">0 = 熄灭，255 = 最亮。发送后按回执更新状态。</p>' +
-          '</div>' +
-          '<div class="banner-actions">' +
-            '<button class="btn btn-secondary" type="button" id="hw-set-led">发送亮度</button>' +
-            '<span class="field-hint" id="hw-brightness-reason"></span>' +
-          '</div>' +
-        '</div>' +
-      '</section>'
-    );
-    root.appendChild(controlCard);
+            '<button class="btn btn-secondary btn-xs" type="button" id="hw-back-to-real">断开并切回真实设备</button>' +
+          "</div>" +
 
-    // ---- 自动联动说明卡（不放假开关） ----
-    root.appendChild(PVL.el(
-      '<section class="card">' +
-        '<div class="card-header">' +
-          '<h2 class="card-title">自动联动（手机端执行）</h2>' +
-          '<span class="badge badge-warning">网页端不提供开关</span>' +
-        "</div>" +
-        '<div class="card-body">' +
-          '<div class="banner banner-info">' +
-            "<strong>为什么这里没有自动控制开关</strong>" +
-            "<p>自动联动需要“分类结果”作为输入，而分类在手机端本机完成；" +
-            "电脑端没有分类结果来源，因此网页端做一个开关也永远不会动作。</p>" +
-            "<p>自动控制规则在手机 App 中执行。按下面四步在手机上开启。</p>" +
-          '</div>' +
-          '<ol class="step-list">' +
-            '<li class="step-item"><span class="step-num">1</span>' +
-              "<span>确认手机与 ESP32 控制器在<strong>同一个 Wi-Fi</strong> 下。</span></li>" +
-            '<li class="step-item"><span class="step-num">2</span>' +
-              "<span>在手机推理界面填写<strong>控制器 IP 与端口（默认 8081）</strong>并连接。" +
-              "连接成功会显示一次只读状态查询的回执。</span></li>" +
-            '<li class="step-item"><span class="step-num">3</span>' +
-              "<span><strong>先手动验证</strong>：在手机上手动发一次 LED 开 / LED 关，" +
-              "目视确认灯真的亮灭，再谈自动。</span></li>" +
-            '<li class="step-item"><span class="step-num">4</span>' +
-              "<span>确认无误后，再在手机上<strong>开启自动控制</strong>；" +
-              "规则含连续确认、滞回与冷却，避免灯光抖动。</span></li>" +
-          '</ol>' +
-        '</div>' +
-      '</section>'
-    ));
+          // ---- 主分栏：左协同拓扑/控制/事件时序 ｜ 右连接与状态检查器 ---- //
+          '<div class="studio-split">' +
 
-    // ---- 四态图例 ----
-    root.appendChild(PVL.el(
-      '<section class="card">' +
-        '<div class="card-header"><h2 class="card-title">命令状态图例</h2></div>' +
-        '<div class="card-body">' +
-          '<ul class="kv-list">' +
-            "<li><span>" + statusBadge("sent") + "</span>" +
-            "<span>命令已从电脑发出，还没有收到控制器回应。</span></li>" +
-            "<li><span>" + statusBadge("received") + "</span>" +
-            "<span>控制器确认收到了命令。<strong>不代表动作已完成</strong>；" +
-            "LED 固件只回到这一档。</span></li>" +
-            "<li><span>" + statusBadge("executed") + "</span>" +
-            "<span>控制器确认已执行（仅当设备真能确认动作完成时才可能出现）。</span></li>" +
-            "<li><span>" + statusBadge("failed") + "</span>" +
-            "<span>超时、失败或连接中断。命令不会被缓存重放。</span></li>" +
-          '</ul>' +
-          '<p class="field-hint">LED 没有传感器确认是否真的发光，因此“已执行”这一档在 LED 命令里不会出现；' +
-          '最多显示“已接收”，并请目视确认。</p>' +
-        '</div>' +
-      '</section>'
-    ));
+            // === 左主工作区 === //
+            '<section class="studio-pane studio-pane--center" aria-label="硬件协同拓扑与命令时序">' +
+              '<div class="studio-pane__body" style="padding:16px 18px;gap:14px">' +
 
-    // ---- 事件记录 ----
-    const eventsCard = PVL.el(
-      '<section class="card">' +
-        '<div class="card-header">' +
-          '<h2 class="card-title">命令事件记录</h2>' +
-          '<span class="field-hint" id="hw-events-count"></span>' +
-        "</div>" +
-        '<div class="card-body">' +
-          '<div class="table-scroll"><table class="table">' +
-            "<thead><tr><th>时间</th><th>动作</th><th>状态</th><th>往返耗时</th><th>说明</th></tr></thead>" +
-            '<tbody id="hw-events-body"></tbody>' +
-          "</table></div>" +
-          '<p class="field-hint">事件记录只反映后端收到的真实回执；模拟设备的事件带“模拟”标记。</p>' +
-        "</div>" +
-      "</section>"
-    );
-    root.appendChild(eventsCard);
+                // 1. 四节点软硬件关系视图
+                '<div class="stack stack--sm">' +
+                  '<div class="row row--between">' +
+                    '<span class="studio-section__head">软硬件协同拓扑（自动规则在手机端，本页执行主机手动调试）</span>' +
+                    '<span class="mono" style="font-size:11px;color:var(--text-tertiary)">HTTP /control :8081</span>' +
+                  "</div>" +
+                  '<div class="hw-topology" id="hw-topology"></div>' +
+                "</div>" +
 
-    const connBadge = connectCard.querySelector("#hw-conn-badge");
-    const hostInput = connectCard.querySelector("#hw-host");
-    const portInput = connectCard.querySelector("#hw-port");
-    const simulatedInput = connectCard.querySelector("#hw-simulated");
-    const connectBtn = connectCard.querySelector("#hw-connect");
-    const disconnectBtn = connectCard.querySelector("#hw-disconnect");
-    const connReason = connectCard.querySelector("#hw-conn-reason");
-    const ledBadge = ledCard.querySelector("#hw-led-badge");
-    const ledText = ledCard.querySelector("#hw-led-text");
-    const verifiedEl = ledCard.querySelector("#hw-verified");
-    const targetEl = ledCard.querySelector("#hw-target");
-    const ledOnBtn = controlCard.querySelector("#hw-led-on");
-    const ledOffBtn = controlCard.querySelector("#hw-led-off");
-    const stopBtn = controlCard.querySelector("#hw-stop");
-    const controlReason = controlCard.querySelector("#hw-control-reason");
-    const brightnessSlider = controlCard.querySelector("#hw-brightness");
-    const brightnessValue = controlCard.querySelector("#hw-brightness-value");
-    const setLedBtn = controlCard.querySelector("#hw-set-led");
-    const brightnessReason = controlCard.querySelector("#hw-brightness-reason");
-    const eventsBody = eventsCard.querySelector("#hw-events-body");
-    const eventsCount = eventsCard.querySelector("#hw-events-count");
-    const backToRealBtn = simulatedBanner.querySelector("#hw-back-to-real");
+                // 2. 手动控制执行台
+                '<div class="hw-command-deck">' +
+                  '<div class="stack stack--sm">' +
+                    '<span class="studio-section__head">手动命令发送（目标 led0）</span>' +
+                    '<div class="actions">' +
+                      '<button class="btn btn-primary btn-sm" type="button" id="hw-led-on" disabled>' + ico("zap", 13) + " LED 开</button>" +
+                      '<button class="btn btn-secondary btn-sm" type="button" id="hw-led-off" disabled>LED 关</button>' +
+                      '<button class="btn btn-secondary btn-sm" type="button" id="hw-stop" disabled>停止</button>' +
+                      '<button class="btn btn-ghost btn-sm" type="button" id="hw-query-status" disabled>查询状态</button>' +
+                    "</div>" +
+                    '<span class="field-hint" id="hw-control-reason">控制器未连接：请在右侧连接真实 ESP32 或启用软件模拟。</span>' +
+                  "</div>" +
 
-    // ------------------------------------------------------------------
-    // 渲染
-    // ------------------------------------------------------------------
+                  '<div class="stack stack--sm">' +
+                    '<div class="row row--between">' +
+                      '<label class="field-label" for="hw-brightness">PWM 亮度（0–255）</label>' +
+                      '<output class="mono" style="font-size:12px;font-weight:600" id="hw-brightness-value" for="hw-brightness">128</output>' +
+                    "</div>" +
+                    '<div class="row" style="gap:10px">' +
+                      '<input class="slider" id="hw-brightness" type="range" min="0" max="255" step="1" value="128" disabled style="flex:1">' +
+                      '<button class="btn btn-secondary btn-xs" type="button" id="hw-set-led" disabled>发送亮度</button>' +
+                    "</div>" +
+                    '<span class="field-hint" id="hw-brightness-reason">舵机与电机尚未验证，本页不暴露未实现动作。</span>' +
+                  "</div>" +
+                "</div>" +
 
-    function renderConnection() {
-      const connected = Boolean(status && status.connected);
-      const simulated = Boolean(status && status.simulated);
-      connBadge.innerHTML = connected
-        ? (simulated
-            ? '<span class="badge badge-warning">已连接 · 模拟设备</span>'
-            : '<span class="badge badge-success">已连接</span>')
-        : '<span class="badge badge-neutral">未连接</span>';
+                // 3. 四态语义图例
+                '<div class="hw-legend-row" aria-label="命令四态回执说明">' +
+                  '<span class="hw-legend-item">' + statusBadge("sent") + "<span>已发出待回应</span></span>" +
+                  '<span class="hw-legend-item">' + statusBadge("received") + "<span>控制器已收包（不等同于物理发光）</span></span>" +
+                  '<span class="hw-legend-item">' + statusBadge("executed") + "<span>设备已确认动作完成</span></span>" +
+                  '<span class="hw-legend-item">' + statusBadge("failed") + "<span>超时或中断（不自动重放）</span></span>" +
+                "</div>" +
 
-      simulatedBanner.hidden = !simulated;
-      connectBtn.disabled = connected;
-      disconnectBtn.disabled = !connected;
-      simulatedInput.disabled = connected;
+                // 4. 命令回执事件时序表
+                '<div class="stack stack--sm" style="flex:1">' +
+                  '<div class="row row--between">' +
+                    '<span class="studio-section__head">命令回执事件时序</span>' +
+                    '<span class="mono" style="font-size:11px;color:var(--text-tertiary)" id="hw-events-count">0 条记录</span>' +
+                  "</div>" +
+                  '<div class="doc-surface">' +
+                    '<table class="table">' +
+                      "<thead><tr><th style=\"width:82px\">时间</th><th style=\"width:140px\">动作 / 来源</th><th style=\"width:146px\">回执状态</th><th style=\"width:88px\">往返耗时</th><th>说明</th></tr></thead>" +
+                      '<tbody id="hw-events-body"><tr><td colspan="5" class="table-empty">尚无命令事件记录。</td></tr></tbody>' +
+                    "</table>" +
+                  "</div>" +
+                "</div>" +
 
-      if (connected) {
-        const address = simulated
-          ? "模拟设备（软件链路）"
-          : (status.host + ":" + status.port);
-        connReason.textContent = "已连接到 " + address + "。断开后才能修改地址或切换设备类型。";
-      } else {
-        connReason.textContent =
-          "未连接：手动控制全部不可用。填写 ESP32 地址后点“连接”，" +
-          "或勾选“使用模拟设备演练”先熟悉命令四态。";
+              "</div>" +
+            "</section>" +
+
+            // === 右栏：连接配置、执行器状态、自动控制说明 === //
+            '<aside class="studio-pane studio-pane--right" aria-label="控制器连接与执行器检查器">' +
+              '<div class="studio-pane__head">' +
+                "<span>控制器连接与状态</span>" +
+                '<span id="hw-led-badge"><span class="badge badge-neutral">未连接</span></span>' +
+              "</div>" +
+              '<div class="studio-pane__body">' +
+
+                // 1. 连接表单
+                '<div class="studio-section">' +
+                  '<div class="studio-section__head"><span>ESP32 / 模拟设备连接</span></div>' +
+                  '<div class="wb-quick-form__row">' +
+                    '<div class="field">' +
+                      '<label class="field-label" for="hw-host">ESP32 局域网 IP</label>' +
+                      '<input class="field-input mono" id="hw-host" type="text" placeholder="192.168.1.50" autocomplete="off" spellcheck="false">' +
+                    "</div>" +
+                    '<div class="field">' +
+                      '<label class="field-label" for="hw-port">端口</label>' +
+                      '<input class="field-input mono" id="hw-port" type="number" min="1" max="65535" value="8081">' +
+                    "</div>" +
+                  "</div>" +
+                  '<label class="field-check">' +
+                    '<input type="checkbox" id="hw-simulated">' +
+                    "<span>使用软件模拟设备（无物理硬件，仅演练四态）</span>" +
+                  "</label>" +
+                  '<div class="actions">' +
+                    '<button class="btn btn-primary btn-sm grow" type="button" id="hw-connect">连接控制器</button>' +
+                    '<button class="btn btn-danger btn-sm" type="button" id="hw-disconnect" disabled>断开</button>' +
+                  "</div>" +
+                  '<div class="dev-note-line" id="hw-conn-reason">填写局域网私网 IP，或勾选软件模拟先演练命令四态。</div>' +
+                "</div>" +
+
+                // 2. 执行器状态
+                '<div class="studio-section">' +
+                  '<div class="studio-section__head"><span>执行器状态（诚实回执）</span></div>' +
+                  '<div class="dev-param-list">' +
+                    '<div class="dev-param-row"><span class="dev-param-row__k">设备类型</span><span class="dev-param-row__v" id="hw-kind-text">离线</span></div>' +
+                    '<div class="dev-param-row"><span class="dev-param-row__k">目标通道</span><span class="dev-param-row__v" id="hw-target">led0</span></div>' +
+                    '<div class="dev-param-row"><span class="dev-param-row__k">最近验证</span><span class="dev-param-row__v" id="hw-verified">未验证</span></div>' +
+                  "</div>" +
+                  '<p class="field-hint" id="hw-led-text">尚未连接控制器，无法读取执行器状态。</p>' +
+                "</div>" +
+
+                // 3. 自动联动说明（不放假开关）
+                '<div class="studio-section">' +
+                  '<div class="studio-section__head">' +
+                    "<span>自动联动规则</span>" +
+                    '<span class="badge badge-neutral">仅手机端执行</span>' +
+                  "</div>" +
+                  '<p class="field-hint">分类推理完全发生在旧手机端，主机端没有实时分类输出，因此本页刻意不提供“自动控制开关”。</p>' +
+                  '<ol class="goal-list" style="margin-top:4px">' +
+                    "<li>确认旧手机与 ESP32 接入同一局域网 Wi-Fi。</li>" +
+                    "<li>在手机 App 推理页输入控制器 IP 与端口（8081）。</li>" +
+                    "<li>先在手机端手动触发 LED 开/关并目视确认亮灭。</li>" +
+                    "<li>确认无误后再在手机端启用含滞回与冷却的自动规则。</li>" +
+                  "</ol>" +
+                "</div>" +
+
+              "</div>" +
+            "</aside>" +
+
+          "</div>" +
+        "</div>";
+
+      // ---- DOM 引用 ----
+      var connBadge = root.querySelector("#hw-conn-badge");
+      var simulatedBanner = root.querySelector("#hw-simulated-banner");
+      var backToRealBtn = root.querySelector("#hw-back-to-real");
+      var refreshBtn = root.querySelector("#hw-refresh-btn");
+      var topologyEl = root.querySelector("#hw-topology");
+
+      var hostInput = root.querySelector("#hw-host");
+      var portInput = root.querySelector("#hw-port");
+      var simulatedInput = root.querySelector("#hw-simulated");
+      var connectBtn = root.querySelector("#hw-connect");
+      var disconnectBtn = root.querySelector("#hw-disconnect");
+      var connReason = root.querySelector("#hw-conn-reason");
+
+      var ledBadge = root.querySelector("#hw-led-badge");
+      var kindText = root.querySelector("#hw-kind-text");
+      var ledText = root.querySelector("#hw-led-text");
+      var verifiedEl = root.querySelector("#hw-verified");
+      var targetEl = root.querySelector("#hw-target");
+
+      var ledOnBtn = root.querySelector("#hw-led-on");
+      var ledOffBtn = root.querySelector("#hw-led-off");
+      var stopBtn = root.querySelector("#hw-stop");
+      var queryBtn = root.querySelector("#hw-query-status");
+      var controlReason = root.querySelector("#hw-control-reason");
+      var brightnessSlider = root.querySelector("#hw-brightness");
+      var brightnessValue = root.querySelector("#hw-brightness-value");
+      var setLedBtn = root.querySelector("#hw-set-led");
+      var eventsBody = root.querySelector("#hw-events-body");
+      var eventsCount = root.querySelector("#hw-events-count");
+
+      function renderTopology() {
+        var phoneOnline = Boolean(deviceStatus && deviceStatus.connected);
+        var hwConnected = Boolean(status && status.connected);
+        var isSim = Boolean(hwConnected && status.simulated);
+        var ledOn = Boolean(hwConnected && status.led_state_known && status.led_on);
+
+        topologyEl.innerHTML =
+          '<div class="hw-topo-node' + (phoneOnline ? " is-online" : "") + '">' +
+            '<div class="hw-topo-node__svg">' + bp("phone", phoneOnline ? "online" : "idle") + "</div>" +
+            '<span class="hw-topo-node__name">Android 旧手机</span>' +
+            '<span class="hw-topo-node__role">' + (phoneOnline ? "推流在线 · 自动规则端" : "离线 · 自动联动运行端") + "</span>" +
+          "</div>" +
+          '<div class="hw-topo-arrow"><span>LAN</span><span>⇢</span></div>' +
+          '<div class="hw-topo-node is-online">' +
+            '<div class="hw-topo-node__svg">' + bp("host", "online") + "</div>" +
+            '<span class="hw-topo-node__name">本地计算主机</span>' +
+            '<span class="hw-topo-node__role">127.0.0.1 · 手动指令与日志</span>' +
+          "</div>" +
+          '<div class="hw-topo-arrow"><span>:8081</span><span>→</span></div>' +
+          '<div class="hw-topo-node' + (isSim ? " is-sim" : (hwConnected ? " is-online" : "")) + '">' +
+            '<div class="hw-topo-node__svg">' + bp(isSim ? "simulated" : "esp32", isSim ? "warn" : (hwConnected ? "online" : "idle")) + "</div>" +
+            '<span class="hw-topo-node__name">' + (isSim ? "软件模拟控制器" : "ESP32 控制器") + "</span>" +
+            '<span class="hw-topo-node__role">' + (hwConnected ? (isSim ? "模拟链路 · 非真机" : esc(status.host + ":" + status.port)) : "离线 · HTTP /control") + "</span>" +
+          "</div>" +
+          '<div class="hw-topo-arrow"><span>GPIO</span><span>→</span></div>' +
+          '<div class="hw-topo-node' + (ledOn ? " is-online" : (isSim ? " is-sim" : "")) + '">' +
+            '<div class="hw-topo-node__svg">' + bp("led", ledOn ? "online" : (hwConnected ? "warn" : "idle")) + "</div>" +
+            '<span class="hw-topo-node__name">执行器 ' + esc((status && status.target) || "led0") + "</span>" +
+            '<span class="hw-topo-node__role">' + (hwConnected ? (status.led_state_known ? (ledOn ? "回执已点亮" : "回执已熄灭") : "无传感器 · 需目视确认") : "等待控制器连接") + "</span>" +
+          "</div>";
       }
 
-      if (!hostInput.value) {
-        const remembered = PVL.store.lastControllerAddress || "";
-        if (remembered) hostInput.value = remembered;
+      function renderConnection() {
+        var connected = Boolean(status && status.connected);
+        var simulated = Boolean(status && status.simulated);
+        connBadge.innerHTML = connected
+          ? (simulated
+              ? '<span class="badge badge-warning">软件模拟 · 非真机</span>'
+              : '<span class="badge badge-success">真实 ESP32 在线</span>')
+          : '<span class="badge badge-neutral">未连接</span>';
+
+        simulatedBanner.hidden = !simulated;
+        connectBtn.disabled = connected;
+        disconnectBtn.disabled = !connected;
+        simulatedInput.disabled = connected;
+        hostInput.disabled = connected || simulatedInput.checked;
+        portInput.disabled = connected || simulatedInput.checked;
+
+        if (connected) {
+          connReason.textContent = simulated
+            ? "当前连接为软件模拟设备（SimulatedDevice），断开后可改连真实 ESP32。"
+            : ("已连接真实控制器 " + status.host + ":" + status.port + "，断开后可修改地址。");
+        } else {
+          connReason.textContent = "未连接：所有手动控制按钮禁用。填写局域网 ESP32 IP，或勾选软件模拟演练四态。";
+        }
+
+        if (!hostInput.value && PVL.store && PVL.store.lastControllerAddress) {
+          hostInput.value = PVL.store.lastControllerAddress;
+        }
       }
-    }
 
-    function renderLed() {
-      const known = Boolean(status && status.led_state_known);
-      const on = Boolean(status && status.led_on);
+      function renderLed() {
+        var connected = Boolean(status && status.connected);
+        var simulated = Boolean(status && status.simulated);
+        var known = Boolean(status && status.led_state_known);
+        var on = Boolean(status && status.led_on);
 
-      if (!status || !status.connected) {
-        ledBadge.innerHTML = '<span class="badge badge-neutral">未连接</span>';
-        ledText.textContent = "尚未连接控制器，无法读取 LED 状态。";
-      } else if (known && on) {
-        ledBadge.innerHTML = '<span class="badge badge-success">已点亮</span>';
-        ledText.textContent = "LED 已点亮（控制器已确认执行）。";
-      } else if (known && !on) {
-        ledBadge.innerHTML = '<span class="badge badge-neutral">已熄灭</span>';
-        ledText.textContent = "LED 已熄灭（控制器已确认执行）。";
-      } else {
-        ledBadge.innerHTML = '<span class="badge badge-warning">状态未知</span>';
-        ledText.textContent =
-          "状态未知：控制器只确认收到命令，没有确认执行。" +
-          "LED 是否真的亮灭请目视确认。";
+        kindText.textContent = connected ? (simulated ? "软件模拟（非真机）" : "真实 ESP32 控制器") : "离线";
+
+        if (!connected) {
+          ledBadge.innerHTML = '<span class="badge badge-neutral">离线</span>';
+          ledText.textContent = "尚未连接控制器，无法读取执行器状态。";
+        } else if (known && on) {
+          ledBadge.innerHTML = '<span class="badge ' + (simulated ? "badge-warning" : "badge-success") + '">' + (simulated ? "模拟已点亮" : "已点亮") + "</span>";
+          ledText.textContent = simulated
+            ? "软件模拟设备回执 executed（仅内存状态，无物理发光）。"
+            : "控制器回执已执行并点亮。";
+        } else if (known && !on) {
+          ledBadge.innerHTML = '<span class="badge badge-neutral">' + (simulated ? "模拟已熄灭" : "已熄灭") + "</span>";
+          ledText.textContent = simulated
+            ? "软件模拟设备回执已熄灭（仅内存状态）。"
+            : "控制器回执已执行并熄灭。";
+        } else {
+          ledBadge.innerHTML = '<span class="badge badge-warning">状态未知</span>';
+          ledText.textContent = "控制器仅回执 received（未确认执行），LED 实际亮灭请目视确认。";
+        }
+
+        verifiedEl.innerHTML = (status && status.verified_at)
+          ? esc(status.verified_at)
+          : '<span class="metric-unavailable">未验证</span>';
+        targetEl.textContent = (status && status.target) || "led0";
       }
 
-      verifiedEl.innerHTML = status && status.verified_at
-        ? PVL.escapeHtml(status.verified_at)
-        : '<span class="badge badge-neutral">未验证</span>';
-      targetEl.textContent = (status && status.target) || "—";
-    }
-
-    function renderControls() {
-      const connected = Boolean(status && status.connected);
-      const buttons = [
-        { el: ledOnBtn, action: "led_on", idle: "LED 开" },
-        { el: ledOffBtn, action: "led_off", idle: "LED 关" },
-        { el: stopBtn, action: "stop", idle: "停止" },
-        { el: setLedBtn, action: "set_led", idle: "发送亮度" },
-      ];
-      buttons.forEach(function (item) {
-        item.el.disabled = !connected || Boolean(sending[item.action]);
-        item.el.textContent = sending[item.action] ? "发送中…" : item.idle;
-      });
-      brightnessSlider.disabled = !connected;
-
-      controlReason.textContent = connected
-        ? "点击后按钮进入“发送中”，随后按控制器回执更新状态。"
-        : "控制器未连接：先确认 ESP32 已烧录固件、与电脑在同一 Wi-Fi、端口 8081，" +
-          "或勾选“使用模拟设备演练”。";
-      brightnessReason.textContent = connected
-        ? ""
-        : "未连接时不能发送亮度命令（原因同上）。";
-    }
-
-    function renderEvents() {
-      eventsCount.textContent = events.length
-        ? ("显示最近 " + events.length + " 条")
-        : "";
-      if (!events.length) {
-        eventsBody.innerHTML =
-          '<tr><td colspan="5" class="table-empty">还没有事件记录。</td></tr>';
-        renderedEventCount = 0;
-        return;
+      function renderControls() {
+        var connected = Boolean(status && status.connected);
+        var btns = [
+          { el: ledOnBtn, action: "led_on", html: ico("zap", 13) + " LED 开" },
+          { el: ledOffBtn, action: "led_off", html: "LED 关" },
+          { el: stopBtn, action: "stop", html: "停止" },
+          { el: queryBtn, action: "status", html: "查询状态" },
+          { el: setLedBtn, action: "set_led", html: "发送亮度" },
+        ];
+        btns.forEach(function (b) {
+          b.el.disabled = !connected || Boolean(sending[b.action]);
+          if (sending[b.action]) b.el.textContent = "发送中…";
+          else b.el.innerHTML = b.html;
+        });
+        brightnessSlider.disabled = !connected;
+        controlReason.textContent = connected
+          ? (status.simulated
+              ? "模拟链路就绪：可触发命令观察四态回执与时序表（不会点亮真实 LED）。"
+              : "真实控制器就绪：点击后等待 HTTP 回执并按真实档位落账。")
+          : "控制器未连接：请先在右侧连接真实 ESP32（端口 8081）或启用软件模拟设备。";
       }
-      // 事件为“最新在前”（后端 events() 已反序）：整表重绘，保证状态升级即时可见
-      const rows = events.map(function (event) {
-        const simulatedTag = event.simulated
-          ? ' <span class="badge badge-neutral">模拟</span>'
-          : "";
-        // info/warning/error 是连接类系统事件，没有 action 字段，用 action_label 展示
-        const label = event.action_label || STATUS_LABELS[event.status] || event.action || "—";
-        return (
-          "<tr>" +
-          "<td>" + PVL.escapeHtml(event.time || "—") + "</td>" +
-          "<td>" + PVL.escapeHtml(label) + simulatedTag + "</td>" +
-          "<td>" + statusBadge(event.status) + "</td>" +
-          "<td>" + formatRtt(event.rtt_ms) + "</td>" +
-          "<td>" + PVL.escapeHtml(event.message || "—") + "</td>" +
-          "</tr>"
-        );
-      }).join("");
-      eventsBody.innerHTML = rows;
-      renderedEventCount = events.length;
-    }
 
-    // ------------------------------------------------------------------
-    // 数据加载
-    // ------------------------------------------------------------------
+      function renderEvents() {
+        eventsCount.textContent = events.length + " 条记录";
+        if (!events.length) {
+          eventsBody.innerHTML = '<tr><td colspan="5" class="table-empty">尚无命令事件记录。连接控制器并发送命令后，真实回执将在此按时间倒序展示。</td></tr>';
+          return;
+        }
+        eventsBody.innerHTML = events.map(function (ev) {
+          var simTag = ev.simulated ? ' <span class="badge badge-warning">模拟</span>' : "";
+          var label = ev.action_label || STATUS_LABELS[ev.status] || ev.action || "—";
+          return "<tr>" +
+            '<td class="mono">' + esc(ev.time || "—") + "</td>" +
+            "<td>" + esc(label) + simTag + "</td>" +
+            "<td>" + statusBadge(ev.status) + "</td>" +
+            "<td>" + formatRtt(ev.rtt_ms) + "</td>" +
+            '<td style="color:var(--text-secondary)">' + esc(ev.message || "—") + "</td>" +
+          "</tr>";
+        }).join("");
+      }
 
-    async function refreshStatus() {
-      if (disposed) return;
-      try {
-        status = await PVL.api("/api/hardware/status");
-      } catch (error) {
+      async function refreshAll() {
+        if (disposed || pollInFlight) return;
+        pollInFlight = true;
+        try {
+          var results = await Promise.allSettled([
+            PVL.api("/api/hardware/status"),
+            PVL.api("/api/hardware/events"),
+            PVL.api("/api/device/status"),
+          ]);
+          if (disposed) return;
+          if (results[0].status === "fulfilled") status = results[0].value;
+          if (results[1].status === "fulfilled") events = (results[1].value && results[1].value.events) || [];
+          if (results[2].status === "fulfilled") deviceStatus = results[2].value;
+        } finally {
+          pollInFlight = false;
+        }
         if (disposed) return;
-        const info = PVL.describeError(error);
-        connReason.textContent = "无法读取硬件状态：" + info.message;
-        return;
+        renderConnection();
+        renderLed();
+        renderControls();
+        renderTopology();
+        renderEvents();
       }
-      if (disposed) return;
+
+      async function sendCommand(action, params) {
+        var started = Date.now();
+        sending[action] = true;
+        renderControls();
+        var ev = null;
+        var failure = "";
+        try {
+          var data = await PVL.api("/api/hardware/send", { method: "POST", body: { action: action, params: params || {} } });
+          ev = (data && data.event) || null;
+        } catch (error) {
+          failure = PVL.describeError(error).message;
+        }
+        var waited = Date.now() - started;
+        if (waited < MIN_SEND_MS) {
+          await new Promise(function (r) { setTimeout(r, MIN_SEND_MS - waited); });
+        }
+        sending[action] = false;
+        if (disposed) return;
+        renderControls();
+
+        if (failure) {
+          PVL.toast("命令失败：" + failure, "danger");
+          logLine("error", "hardware", action + " 失败：" + failure);
+        } else if (ev) {
+          if (ev.status === "executed") PVL.toast("回执：executed（已执行）", "success");
+          else if (ev.status === "received") PVL.toast("回执：received（仅已接收，请目视确认物理状态）", "warning");
+          else if (ev.status === "sent") PVL.toast("回执：sent（已发出待响应）", "info");
+          else PVL.toast("回执：failed（执行失败）", "danger");
+          logLine("info", "hardware", (ev.simulated ? "[模拟] " : "") + action + " → " + ev.status);
+        }
+        await refreshAll();
+      }
+
+      // ---- 事件绑定 ----
+      simulatedInput.addEventListener("change", function () {
+        if (!status || !status.connected) {
+          hostInput.disabled = simulatedInput.checked;
+          portInput.disabled = simulatedInput.checked;
+        }
+      });
+
+      brightnessSlider.addEventListener("input", function () {
+        brightnessValue.textContent = brightnessSlider.value;
+      });
+
+      ledOnBtn.addEventListener("click", function () { sendCommand("led_on", {}); });
+      ledOffBtn.addEventListener("click", function () { sendCommand("led_off", {}); });
+      stopBtn.addEventListener("click", function () { sendCommand("stop", {}); });
+      queryBtn.addEventListener("click", function () { sendCommand("status", {}); });
+      setLedBtn.addEventListener("click", function () {
+        sendCommand("set_led", { brightness: parseInt(brightnessSlider.value, 10) });
+      });
+
+      refreshBtn.addEventListener("click", function () { refreshAll(); });
+
+      connectBtn.addEventListener("click", async function () {
+        var host = hostInput.value.trim();
+        var port = parseInt(portInput.value, 10) || DEFAULT_PORT;
+        var simulated = simulatedInput.checked;
+        if (!simulated && !host) { PVL.toast("请先填写 ESP32 控制器 IP 地址", "warning"); hostInput.focus(); return; }
+        if (!(port >= 1 && port <= 65535)) { PVL.toast("端口需要在 1–65535 之间", "warning"); return; }
+        connectBtn.disabled = true;
+        connectBtn.textContent = "连接中…";
+        try {
+          status = await PVL.api("/api/hardware/connect", { method: "POST", body: { host: host, port: port, simulated: simulated } });
+          if (host && PVL.store) {
+            PVL.store.lastControllerAddress = host;
+            PVL.saveStore();
+          }
+          PVL.toast(simulated ? "已连接软件模拟设备（非真机）" : ("已连接控制器 " + host + ":" + port), simulated ? "warning" : "success");
+          logLine("ok", "hardware", simulated ? "已连接软件模拟设备" : ("已连接 ESP32 " + host + ":" + port));
+          await refreshAll();
+        } catch (error) {
+          var info = PVL.describeError(error);
+          PVL.toast("连接失败：" + info.message, "danger");
+          connReason.textContent = "连接失败：" + info.message;
+          await refreshAll();
+        } finally {
+          if (!disposed) {
+            connectBtn.textContent = "连接控制器";
+            renderConnection();
+          }
+        }
+      });
+
+      async function doDisconnect(uncheckSim) {
+        disconnectBtn.disabled = true;
+        try {
+          status = await PVL.api("/api/hardware/disconnect", { method: "POST" });
+          if (uncheckSim) simulatedInput.checked = false;
+          PVL.toast("已断开控制器连接", "info");
+          logLine("info", "hardware", "已断开硬件控制器");
+        } catch (error) {
+          PVL.toast("断开失败：" + PVL.describeError(error).message, "danger");
+        }
+        await refreshAll();
+      }
+
+      disconnectBtn.addEventListener("click", function () { doDisconnect(false); });
+      backToRealBtn.addEventListener("click", function () { doDisconnect(true); });
+
+      renderTopology();
       renderConnection();
       renderLed();
       renderControls();
-    }
-
-    async function refreshEvents() {
-      if (disposed) return;
-      try {
-        const data = await PVL.api("/api/hardware/events");
-        events = (data && data.events) || [];
-      } catch (error) {
-        return; // 轮询失败保留上一次记录，不制造空表
-      }
-      if (disposed) return;
       renderEvents();
-    }
+      await refreshAll();
 
-    // ------------------------------------------------------------------
-    // 命令发送：四态只看真实回执
-    // ------------------------------------------------------------------
+      timer = setInterval(refreshAll, POLL_MS);
 
-    async function sendCommand(action, params) {
-      const started = Date.now();
-      sending[action] = true;
-      renderControls();
-      let event = null;
-      let failure = "";
-      try {
-        const data = await PVL.api("/api/hardware/send", {
-          method: "POST",
-          body: { action: action, params: params || {} },
-        });
-        event = (data && data.event) || null;
-      } catch (error) {
-        const info = PVL.describeError(error);
-        failure = info.message;
-      }
-      // "发送中"最短停留 400ms，避免快请求造成按钮闪烁
-      const waited = Date.now() - started;
-      if (waited < MIN_SEND_MS) {
-        await new Promise(function (resolve) { setTimeout(resolve, MIN_SEND_MS - waited); });
-      }
-      sending[action] = false;
-      if (disposed) return;
-      renderControls();
-
-      if (failure) {
-        PVL.toast("命令失败：" + failure, "danger");
-      } else if (event) {
-        // 只按回执原样播报，不越级声称执行成功
-        if (event.status === "executed") {
-          PVL.toast("控制器回执：已执行", "success");
-        } else if (event.status === "received") {
-          PVL.toast("控制器回执：已接收（未确认执行，请目视确认）", "warning");
-        } else if (event.status === "sent") {
-          PVL.toast("控制器回执：已发送，等待控制器回应", "info");
-        } else {
-          PVL.toast("控制器回执：失败", "danger");
-        }
-      } else {
-        PVL.toast("服务端没有返回命令回执", "warning");
-      }
-      await refreshStatus();
-      await refreshEvents();
-    }
-
-    // ------------------------------------------------------------------
-    // 事件绑定
-    // ------------------------------------------------------------------
-
-    brightnessSlider.addEventListener("input", function () {
-      brightnessValue.textContent = brightnessSlider.value;
-    });
-
-    ledOnBtn.addEventListener("click", function () { sendCommand("led_on", {}); });
-    ledOffBtn.addEventListener("click", function () { sendCommand("led_off", {}); });
-    stopBtn.addEventListener("click", function () { sendCommand("stop", {}); });
-    setLedBtn.addEventListener("click", function () {
-      sendCommand("set_led", { brightness: parseInt(brightnessSlider.value, 10) });
-    });
-
-    connectBtn.addEventListener("click", async function () {
-      const host = hostInput.value.trim();
-      const port = parseInt(portInput.value, 10) || DEFAULT_PORT;
-      const simulated = simulatedInput.checked;
-
-      if (!simulated && !host) {
-        PVL.toast("请先填写控制器 IP 地址", "warning");
-        return;
-      }
-      if (!(port >= 1 && port <= 65535)) {
-        PVL.toast("端口需要在 1–65535 之间", "warning");
-        return;
-      }
-
-      connectBtn.disabled = true;
-      connectBtn.textContent = "连接中…";
-      try {
-        status = await PVL.api("/api/hardware/connect", {
-          method: "POST",
-          body: { host: host, port: port, simulated: simulated },
-        });
-        if (host) {
-          PVL.store.lastControllerAddress = host;
-          PVL.saveStore();
-        }
-        PVL.toast(simulated ? "已连接模拟设备" : "已连接控制器", "success");
-        await refreshStatus();
-        await refreshEvents();
-      } catch (error) {
-        const info = PVL.describeError(error);
-        PVL.toast("连接失败：" + info.message, "danger");
-        connReason.textContent = "连接失败：" + info.message +
-          (info.hint ? "（" + info.hint + "）" : "");
-        await refreshStatus();
-      } finally {
-        connectBtn.disabled = false;
-        connectBtn.textContent = "连接";
-      }
-    });
-
-    disconnectBtn.addEventListener("click", async function () {
-      disconnectBtn.disabled = true;
-      disconnectBtn.textContent = "断开中…";
-      try {
-        status = await PVL.api("/api/hardware/disconnect", { method: "POST" });
-        PVL.toast("已断开控制器连接", "info");
-        await refreshStatus();
-        await refreshEvents();
-      } catch (error) {
-        const info = PVL.describeError(error);
-        PVL.toast("断开失败：" + info.message, "danger");
-      } finally {
-        disconnectBtn.textContent = "断开";
-      }
-    });
-
-    backToRealBtn.addEventListener("click", async function () {
-      try {
-        status = await PVL.api("/api/hardware/disconnect", { method: "POST" });
-      } catch (error) {
-        // 断开失败也要让用户能改回真实设备：只提示，不阻断
-        PVL.toast("断开模拟设备失败，你仍可改为真实设备后重新连接", "warning");
-      }
-      simulatedInput.checked = false;
-      await refreshStatus();
-      await refreshEvents();
-    });
-
-    // ------------------------------------------------------------------
-    // 启动
-    // ------------------------------------------------------------------
-
-    renderConnection();
-    renderLed();
-    renderControls();
-    renderEvents();
-
-    await refreshStatus();
-    await refreshEvents();
-
-    timer = setInterval(function () {
-      refreshStatus();
-      refreshEvents();
-    }, POLL_MS);
-
-    return function cleanup() {
-      disposed = true;
-      if (timer) {
-        clearInterval(timer);
-        timer = null;
-      }
-    };
-  },
-};
+      return function cleanup() {
+        disposed = true;
+        if (timer) { clearInterval(timer); timer = null; }
+      };
+    },
+  };
+})();

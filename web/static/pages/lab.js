@@ -1,260 +1,372 @@
 /**
- * PhoneVision Lab Web — 实验台页面（手机与实时视觉）。
+ * RePhone AI — 视觉实验室 IDE (#/lab) · Phase 3.1 精修与工程加固版
  *
- * 职责：
- *   - 连接 / 断开 / 重连手机（局域网 MJPEG 推流），展示真实连接状态；
- *   - 用 <img> 轮询 /api/vision/frame 显示手机画面（画面由本地服务解析 MJPEG 流后提供）；
- *   - 切换 5 种视觉模式、按模式调整参数（滑块 + 300ms 防抖）；
- *   - 展示真实传输指标（采集/接收/显示帧率、丢帧、带宽、分辨率、无效帧），
- *     每项都写口径；未连接时一律 "— 未采集"，不用 0 填充；
- *   - 截图、跳转数据集工作区。
+ * 视觉与产品精修：
+ *   - 中央画布绝对视觉优先：默认收起底部日志面板（保留 30px 实时状态条与最新日志预览），
+ *     默认左侧 224px / 右侧 268px，并随窗口缩放自动保护中央画布最小宽度；
+ *   - RePhone AI 光学取景空状态：极简取景角标 + 手机(:8080) → 本地 OpenCV 链路示意；
+ *   - 本地示例图与真实手机流三重清晰区分，绝不伪造目标检测框或端侧推理数据；
+ *   - 拖拽使用 requestAnimationFrame 零卡顿，支持异常尺寸自动恢复与一键重置默认布局。
  *
- * 诚实边界（本页最容易造假的地方）：
- *   - 浏览器不能直接读取手机的 multipart MJPEG 流（<img> 只认单张 JPEG，
- *     且手机没有 CORS 头），所以画面一定来自本地服务解析后的单帧接口；
- *   - "从未连接"与"连接过但画面中断"是两种状态，文案分开写，不混为一谈；
- *   - 显示帧率由前端"每显示一帧"回调 POST /api/vision/displayed 累加，
- *     节流到每秒最多 1 次，避免把统计请求打成请求风暴；
- *   - 取帧失败时保留最近一次成功帧并标注"画面已中断"，绝不显示裂图。
- *
- * 样式约定（web/static/styles.css，不新增任何类）：
- *   .app-split--left 承载「连接卡 300px | 主区」，主区内再套 .app-split
- *   承载「画面 + 指标 | 检查器 360px」；<1100px 自动变单列。
- *   画面容器用 .stage（4:3 深底）+ 四角 .stage__tag；中断态用 .stage.is-stale。
+ * 工程加固：
+ *   - 串行帧调度（frameInFlight 锁 + setTimeout），杜绝重复并发视频请求；
+ *   - 主动断开设备时立即重置帧缓存与遥测表，零过期数据残留；
+ *   - 路由离开 cleanup 彻底释放定时器、resize/keydown/log/拖拽监听与图片句柄；
+ *   - 快捷键严格避让输入框、IME 合成期、命令面板及浏览器修饰快捷键。
  */
 (function () {
   "use strict";
 
-  // 画面轮询间隔：200ms 一次（约 5 帧/秒上限，够看且不压满本地服务）。
   var FRAME_INTERVAL_MS = 200;
-  // 连接状态轮询间隔：断流检测靠它，1 秒足够及时又不吵闹。
   var STATUS_INTERVAL_MS = 1000;
-  // 参数滑块防抖：拖动时不要每个 input 事件都打后端。
   var PARAM_DEBOUNCE_MS = 300;
-  // "已显示一帧"回调节流：1 秒 1 次（后端只按秒累计显示帧数）。
   var DISPLAYED_THROTTLE_MS = 1000;
-  // 轮询帧质量（snapshot 接口自带固定高质量，与这里无关）。
   var FRAME_QUALITY = 82;
+  var MIN_CANVAS_W = 360;
 
-  var page = {
+  var DEFAULT_VISION_PARAMS = {
+    canny_low: 50,
+    canny_high: 150,
+    h_min: 0,
+    h_max: 179,
+    s_min: 0,
+    s_max: 255,
+    v_min: 0,
+    v_max: 255,
+    contour_min_area: 500,
+  };
+
+  function ico(name, size) {
+    return PVL.icon ? PVL.icon(name, size || 14) : "";
+  }
+
+  function logLine(level, src, msg) {
+    if (PVL.log) PVL.log(level, src, msg);
+  }
+
+  function defaultLayout() {
+    return PVL.defaultLabLayout ? PVL.defaultLabLayout() : {
+      leftCollapsed: false,
+      rightCollapsed: false,
+      bottomCollapsed: true,
+      leftWidth: 224,
+      rightWidth: 268,
+      bottomHeight: 136,
+    };
+  }
+
+  function readSanitizedLayout() {
+    var def = defaultLayout();
+    var raw = (PVL.store && PVL.store.labLayout) || {};
+    var num = function (val, min, max, fallback) {
+      var n = Number(val);
+      if (!isFinite(n)) return fallback;
+      return Math.max(min, Math.min(max, Math.round(n)));
+    };
+    return {
+      leftCollapsed: Boolean(raw.leftCollapsed),
+      rightCollapsed: Boolean(raw.rightCollapsed),
+      bottomCollapsed: raw.bottomCollapsed === undefined ? def.bottomCollapsed : Boolean(raw.bottomCollapsed),
+      leftWidth: num(raw.leftWidth, 188, 320, def.leftWidth),
+      rightWidth: num(raw.rightWidth, 228, 360, def.rightWidth),
+      bottomHeight: num(raw.bottomHeight, 92, 300, def.bottomHeight),
+    };
+  }
+
+  function persistLayout(layout) {
+    if (!PVL.store) return;
+    PVL.store.labLayout = Object.assign({}, layout);
+    PVL.saveStore();
+  }
+
+  window.PVL_PAGES = window.PVL_PAGES || {};
+  window.PVL_PAGES.lab = {
     render: function (root) {
+      var esc = PVL.escapeHtml;
+      var layout = readSanitizedLayout();
+      var savedAddr = String((PVL.store && PVL.store.lastPhoneAddress) || "").split(":");
+      var initHost = savedAddr[0] || "";
+      var initPort = savedAddr[1] || "8080";
+
       root.innerHTML =
-        '<details class="lab-explainer"><summary>画面从哪来</summary><div class="banner banner-info">' +
-          '<div class="banner__content">' +
-            '<span class="banner__body">手机推送的是 MJPEG 流，浏览器不能直接读取' +
-            "（<code>&lt;img&gt;</code> 只认单张 JPEG，且手机没有跨域头）。" +
-            "因此由本机服务解析这条流，页面只取服务端给出的单帧；" +
-            "断开连接后画面会立即停更，不会播放缓存视频。</span>" +
+        '<div class="lab-ide" id="lab-ide" style="--lab-left-w:' + layout.leftWidth + "px;--lab-right-w:" + layout.rightWidth + "px;--lab-bottom-h:" + layout.bottomHeight + 'px">' +
+
+          // ---- 1. 顶部工具栏 (40px) ---- //
+          '<div class="lab-toolbar">' +
+            '<div class="lab-toolbar__group">' +
+              '<button class="rp-icon-btn' + (layout.leftCollapsed ? "" : " is-active") + '" type="button" id="lab-toggle-left" title="折叠 / 展开左侧资源栏" aria-pressed="' + String(!layout.leftCollapsed) + '">' + ico("panelLeft", 15) + "</button>" +
+              '<span class="lab-toolbar__sep" aria-hidden="true"></span>' +
+              '<div class="rp-segmented" id="lab-mode-segment" role="group" aria-label="视觉处理模式">' +
+                '<button type="button" class="is-active" data-mode="original" aria-pressed="true"><span class="rp-seg-key">1</span>原始</button>' +
+                '<button type="button" data-mode="gray" aria-pressed="false"><span class="rp-seg-key">2</span>灰度</button>' +
+                '<button type="button" data-mode="canny" aria-pressed="false"><span class="rp-seg-key">3</span>Canny</button>' +
+                '<button type="button" data-mode="hsv" aria-pressed="false"><span class="rp-seg-key">4</span>HSV</button>' +
+                '<button type="button" data-mode="contour" aria-pressed="false"><span class="rp-seg-key">5</span>轮廓</button>' +
+              "</div>" +
+            "</div>" +
+
+            '<div class="lab-toolbar__group">' +
+              '<div class="rp-segmented" role="group" aria-label="画面缩放">' +
+                '<button type="button" id="lab-zoom-fit" class="is-active" aria-pressed="true" title="适应视口">适应</button>' +
+                '<button type="button" id="lab-zoom-1x" aria-pressed="false" title="原始像素 1:1">1:1</button>' +
+              "</div>" +
+              '<button class="rp-icon-btn" type="button" id="lab-grid-btn" title="切换取景参考网格" aria-pressed="false">' + ico("grid", 14) + "</button>" +
+              '<span class="lab-toolbar__sep" aria-hidden="true"></span>' +
+              '<button class="btn btn-secondary btn-xs" type="button" id="lab-pause-btn" title="暂停 / 继续画面刷新 (Space)">' + ico("pause", 12) + " <span>暂停</span></button>" +
+              '<button class="btn btn-secondary btn-xs" type="button" id="lab-snapshot-btn" disabled title="保存原始画面截图 (S)">' + ico("camera", 12) + " 截图</button>" +
+              '<a class="btn btn-secondary btn-xs" href="#/dataset" id="lab-goto-dataset" title="前往数据集工作区采集样本">' + ico("database", 12) + " 采集</a>" +
+              '<span class="lab-toolbar__sep" aria-hidden="true"></span>' +
+              '<button class="rp-icon-btn" type="button" id="lab-reset-layout-btn" title="恢复默认面板布局">' + ico("rotateCcw", 14) + "</button>" +
+              '<button class="rp-icon-btn' + (layout.rightCollapsed ? "" : " is-active") + '" type="button" id="lab-toggle-right" title="折叠 / 展开右侧属性检查器" aria-pressed="' + String(!layout.rightCollapsed) + '">' + ico("panelRight", 15) + "</button>" +
+              '<button class="rp-icon-btn' + (layout.bottomCollapsed ? "" : " is-active") + '" type="button" id="lab-toggle-bottom" title="折叠 / 展开底部日志与诊断面板" aria-pressed="' + String(!layout.bottomCollapsed) + '">' + ico("panelBottom", 15) + "</button>" +
+            "</div>" +
           "</div>" +
-        "</div></details>" +
 
-        '<div class="app-split app-split--left">' +
+          // ---- 2. 中部三区 ---- //
+          '<div class="lab-middle" id="lab-middle">' +
 
-          // ---- 左栏 300px：连接 ---- //
-          '<section class="card" id="lab-connect-card" aria-labelledby="lab-connect-title">' +
-            '<div class="card-header">' +
-              '<h2 class="card-title" id="lab-connect-title">连接手机</h2>' +
-              '<span class="pill pill-neutral" id="lab-state-pill">' +
-                '<span class="pill-dot" aria-hidden="true"></span>' +
-                '<span id="lab-state-pill-text">未连接</span>' +
-              "</span>" +
+            // 左侧：输入源与资源
+            '<aside class="lab-dock lab-dock--left' + (layout.leftCollapsed ? " is-collapsed" : "") + '" id="lab-left-dock" aria-label="输入源与实验资源">' +
+              '<div class="lab-dock__head">' +
+                "<span>输入源与资源</span>" +
+                '<a class="btn btn-ghost btn-xs" href="#/devices">设备页</a>' +
+              "</div>" +
+              '<div class="lab-dock__body">' +
+
+                '<div class="lab-panel-section">' +
+                  '<div class="lab-panel-section__title"><span>视频 / 图像输入源</span><span class="mono" id="lab-src-tag">MJPEG</span></div>' +
+                  '<button class="lab-source-item is-selected" type="button" id="lab-src-phone" data-source="phone">' +
+                    '<span class="lab-source-item__icon">' + ico("smartphone", 15) + "</span>" +
+                    '<span class="lab-source-item__body">' +
+                      '<span class="lab-source-item__name"><span>真实手机流</span><span class="status-dot" id="lab-src-phone-dot"></span></span>' +
+                      '<span class="lab-source-item__meta mono" id="lab-src-phone-meta">离线</span>' +
+                    "</span>" +
+                  "</button>" +
+                  '<button class="lab-source-item" type="button" id="lab-src-sample" data-source="sample">' +
+                    '<span class="lab-source-item__icon">' + ico("image", 15) + "</span>" +
+                    '<span class="lab-source-item__body">' +
+                      '<span class="lab-source-item__name"><span>本地示例图</span><span class="badge badge-warning">非实时</span></span>' +
+                      '<span class="lab-source-item__meta">jade-study.jpg · 离线滤波</span>' +
+                    "</span>" +
+                  "</button>" +
+                "</div>" +
+
+                '<div class="lab-panel-section">' +
+                  '<div class="lab-panel-section__title"><span>手机连接</span><span class="badge badge-neutral" id="lab-state-pill">离线</span></div>' +
+                  '<div class="wb-quick-form__row">' +
+                    '<input class="field-input mono" id="lab-host" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="192.168.x.x" value="' + esc(initHost) + '" aria-label="手机 IP">' +
+                    '<input class="field-input mono" id="lab-port" type="text" inputmode="numeric" autocomplete="off" value="' + esc(initPort) + '" aria-label="端口">' +
+                  "</div>" +
+                  '<div class="actions">' +
+                    '<button class="btn btn-primary btn-xs grow" type="button" id="lab-connect-btn">连接</button>' +
+                    '<button class="btn btn-secondary btn-xs" type="button" id="lab-reconnect-btn" disabled title="重新连接 (R)">重连</button>' +
+                    '<button class="btn btn-ghost btn-xs" type="button" id="lab-disconnect-btn" disabled>断开</button>' +
+                  "</div>" +
+                  '<div class="banner banner-danger" id="lab-connect-error" hidden></div>' +
+                "</div>" +
+
+                '<div class="lab-panel-section">' +
+                  '<div class="lab-panel-section__title"><span>关联数据集</span><a class="btn btn-ghost btn-xs" href="#/dataset">管理</a></div>' +
+                  '<div class="wb-kv" id="lab-res-dataset">' +
+                    '<div class="wb-kv__row"><span class="wb-kv__k">当前打开</span><span class="wb-kv__v">检测中…</span></div>' +
+                  "</div>" +
+                "</div>" +
+
+                '<div class="lab-panel-section">' +
+                  '<div class="lab-panel-section__title"><span>模型状态</span><a class="btn btn-ghost btn-xs" href="#/train">训练</a></div>' +
+                  '<div class="wb-kv" id="lab-res-model">' +
+                    '<div class="wb-kv__row"><span class="wb-kv__k">分类模型包</span><span class="wb-kv__v">读取中…</span></div>' +
+                  "</div>" +
+                "</div>" +
+
+              "</div>" +
+            "</aside>" +
+
+            '<div class="lab-resizer-v' + (layout.leftCollapsed ? " is-hidden-handle" : "") + '" id="lab-resize-left" role="separator" aria-orientation="vertical" aria-label="调整左侧面板宽度"></div>' +
+
+            // 中央：绝对优先光学暗房视口
+            '<section class="lab-viewport" id="lab-viewport" aria-label="视觉预览画布">' +
+              '<div class="lab-viewport__hud-top">' +
+                '<div class="lab-hud-cluster">' +
+                  '<span class="lab-hud-chip" id="lab-hud-mode">原始</span>' +
+                  '<span class="lab-hud-chip" id="lab-hud-source">真实手机流 · 本地服务解析</span>' +
+                "</div>" +
+                '<div class="lab-hud-cluster">' +
+                  '<span class="lab-hud-chip" id="lab-hud-res">—</span>' +
+                  '<span class="lab-hud-chip" id="lab-hud-state">离线</span>' +
+                "</div>" +
+              "</div>" +
+
+              '<div class="lab-viewport__stage" id="lab-stage-area">' +
+                '<div class="lab-frame-wrap" id="lab-frame-wrap" hidden>' +
+                  '<img id="lab-frame" alt="手机摄像头实时画面" hidden>' +
+                  '<canvas id="lab-sample-canvas" width="640" height="465" hidden aria-label="本地示例图像处理结果"></canvas>' +
+                  '<img id="lab-sample-src" src="/assets/jade-study.jpg" alt="" hidden>' +
+                  '<div class="lab-grid-overlay" aria-hidden="true"></div>' +
+                "</div>" +
+
+                // RePhone AI 精密光学取景空状态
+                '<div class="lab-standby" id="lab-standby">' +
+                  '<div class="lab-standby__diagram" aria-hidden="true">' +
+                    '<div class="lab-standby__node">' + ico("smartphone", 20) + "<span>Android</span></div>" +
+                    '<div class="lab-standby__link"><span>MJPEG :8080</span><span class="lab-standby__link-line"></span></div>' +
+                    '<div class="lab-standby__node">' + ico("eye", 20) + "<span>OpenCV</span></div>" +
+                  "</div>" +
+                  '<div class="lab-standby__head" id="lab-standby-title">等待旧手机视频流接入</div>' +
+                  '<p class="lab-standby__desc" id="lab-standby-desc">在左侧填写手机局域网 IP（默认端口 8080）建立推流会话；手边没有手机时，可加载内置本地示例图体验 5 种视觉模式与实时调参。</p>' +
+                  '<div class="lab-standby__actions">' +
+                    '<button class="btn btn-primary btn-sm" type="button" id="lab-standby-focus-ip">填写手机 IP 连接</button>' +
+                    '<button class="btn btn-secondary btn-sm" type="button" id="lab-standby-use-sample">加载本地示例图</button>' +
+                    '<a class="btn btn-ghost btn-sm" href="#/devices">设备管理</a>' +
+                  "</div>" +
+                "</div>" +
+              "</div>" +
+
+              '<div class="lab-viewport__hud-bottom">' +
+                '<div class="lab-hud-cluster"><span class="lab-hud-chip" id="lab-hud-fps">RX — fps</span></div>' +
+                '<div class="lab-hud-cluster"><span class="lab-hud-chip" id="lab-hud-hint">按键 1–5 切模式 · Space 暂停 · 右键画布菜单</span></div>' +
+              "</div>" +
+            "</section>" +
+
+            '<div class="lab-resizer-v' + (layout.rightCollapsed ? " is-hidden-handle" : "") + '" id="lab-resize-right" role="separator" aria-orientation="vertical" aria-label="调整右侧面板宽度"></div>' +
+
+            // 右侧：参数与实时遥测检查器（次级说明按需折叠）
+            '<aside class="lab-dock lab-dock--right' + (layout.rightCollapsed ? " is-collapsed" : "") + '" id="lab-right-dock" aria-label="视觉参数与性能遥测">' +
+              '<div class="lab-dock__head">' +
+                "<span>参数与遥测</span>" +
+                '<button class="btn btn-ghost btn-xs" type="button" id="lab-reset-params-btn" title="恢复当前模式默认参数">重置默认</button>' +
+              "</div>" +
+              '<div class="lab-dock__body">' +
+
+                '<div class="lab-panel-section">' +
+                  '<div class="lab-panel-section__title"><span>OpenCV 参数</span><span class="badge badge-neutral" id="lab-mode-badge">原始</span></div>' +
+                  '<div class="stack stack--sm" id="lab-params"></div>' +
+                  '<div class="lab-legend" id="lab-contour-legend" hidden>' +
+                    '<span class="lab-legend__item"><span class="lab-legend__swatch" style="background:#22C55E"></span>轮廓</span>' +
+                    '<span class="lab-legend__item"><span class="lab-legend__swatch" style="background:#3B82F6"></span>外接框</span>' +
+                    '<span class="lab-legend__item"><span class="lab-legend__swatch" style="background:#EF4444"></span>质心</span>' +
+                  "</div>" +
+                  '<p class="field-hint" id="lab-mode-hint">正在读取模式说明…</p>' +
+                "</div>" +
+
+                '<div class="lab-panel-section">' +
+                  '<div class="lab-panel-section__title"><span>传输遥测</span><a class="btn btn-ghost btn-xs" href="#/performance">性能分析</a></div>' +
+                  '<div class="lab-telemetry-list">' +
+                    '<div class="lab-telemetry-row" title="口径：手机 /ping 自报采集帧率"><span class="lab-telemetry-row__k">手机采集</span><span class="lab-telemetry-row__v" id="lab-m-phone">—</span></div>' +
+                    '<div class="lab-telemetry-row" title="口径：主机每秒成功解析帧数"><span class="lab-telemetry-row__k">主机接收</span><span class="lab-telemetry-row__v" id="lab-m-receive">—</span></div>' +
+                    '<div class="lab-telemetry-row" title="口径：视口实际绘制帧率"><span class="lab-telemetry-row__k">视口显示</span><span class="lab-telemetry-row__v" id="lab-m-display">—</span></div>' +
+                    '<div class="lab-telemetry-row" title="口径：被丢弃的旧帧估算与坏帧"><span class="lab-telemetry-row__k">丢帧 / 无效</span><span class="lab-telemetry-row__v" id="lab-m-dropped">—</span></div>' +
+                    '<div class="lab-telemetry-row" title="口径：实时下行带宽与平均帧大小"><span class="lab-telemetry-row__k">带宽 / 帧体积</span><span class="lab-telemetry-row__v" id="lab-m-bandwidth">—</span></div>' +
+                    '<div class="lab-telemetry-row" title="口径：手机自报分辨率"><span class="lab-telemetry-row__k">分辨率</span><span class="lab-telemetry-row__v" id="lab-m-resolution">—</span></div>' +
+                  "</div>" +
+                "</div>" +
+
+                '<details class="lab-fold">' +
+                  "<summary><span>截图、采集与能力边界</span><span>▾</span></summary>" +
+                  '<div class="lab-fold__body">' +
+                    '<p class="field-hint" id="lab-snapshot-reason">离线状态：没有实时画面可截图。</p>' +
+                    '<p class="field-hint" id="lab-goto-dataset-reason">正在检测数据集状态…</p>' +
+                    '<p class="field-hint">当前处理管线为 5 种 OpenCV 传统视觉；图像分类在手机本机离线运行，目标检测尚未接入。</p>' +
+                  "</div>" +
+                "</details>" +
+
+              "</div>" +
+            "</aside>" +
+
+          "</div>" +
+
+          '<div class="lab-resizer-h' + (layout.bottomCollapsed ? " is-hidden-handle" : "") + '" id="lab-resize-bottom" role="separator" aria-orientation="horizontal" aria-label="调整底部日志面板高度"></div>' +
+
+          // ---- 3. 底部可折叠运行状态与日志条（默认收起释放画布空间） ---- //
+          '<section class="lab-bottom' + (layout.bottomCollapsed ? " is-collapsed" : "") + '" id="lab-bottom-dock" aria-label="运行控制与日志">' +
+            '<div class="lab-bottom__bar">' +
+              '<div class="lab-bottom__tabs" role="tablist">' +
+                '<button class="lab-bottom__tab is-active" type="button" role="tab" aria-selected="true" data-btab="logs">运行日志</button>' +
+                '<button class="lab-bottom__tab" type="button" role="tab" aria-selected="false" data-btab="diag">传输诊断</button>' +
+              "</div>" +
+              '<span class="lab-bottom__peek" id="lab-bottom-peek"></span>' +
+              '<div class="lab-toolbar__group">' +
+                '<span class="mono" style="font-size:11px;color:var(--text-secondary)" id="lab-bottom-status">离线</span>' +
+                '<button class="btn btn-ghost btn-xs" type="button" id="lab-clear-logs-btn" title="清空日志">清空</button>' +
+                '<button class="btn btn-ghost btn-xs" type="button" id="lab-bottom-collapse-btn">' + (layout.bottomCollapsed ? "展开日志" : "收起") + "</button>" +
+              "</div>" +
             "</div>" +
-            '<div class="card-body">' +
-              '<div class="field">' +
-                '<label class="field-label" for="lab-host">手机 IP 地址</label>' +
-                '<input class="field-input" id="lab-host" type="text" inputmode="decimal" ' +
-                  'autocomplete="off" spellcheck="false" placeholder="192.168.2.14">' +
-                '<p class="field-hint">以手机 App 屏幕上显示的地址为准；换了 Wi-Fi 会变。</p>' +
-              "</div>" +
-              '<div class="field">' +
-                '<label class="field-label" for="lab-port">端口</label>' +
-                '<input class="field-input" id="lab-port" type="text" inputmode="numeric" ' +
-                  'autocomplete="off" value="8080">' +
-                '<p class="field-hint">手机 App 默认推流端口 8080。</p>' +
-              "</div>" +
-              '<div class="actions">' +
-                '<button class="btn btn-primary" type="button" id="lab-connect-btn">连接</button>' +
-                '<button class="btn btn-secondary" type="button" id="lab-disconnect-btn" disabled>' +
-                  "断开</button>" +
-                '<button class="btn btn-ghost" type="button" id="lab-reconnect-btn" disabled>' +
-                  "重新连接</button>" +
-              "</div>" +
-              '<div class="banner banner-danger" id="lab-connect-error" hidden></div>' +
-
-              '<ol class="step-list" id="lab-steps">' +
-                '<li class="step-item is-active" id="lab-step-wifi">' +
-                  '<span class="step-item__index" aria-hidden="true">1</span>' +
-                  '<span class="step-item__content">' +
-                    '<span class="step-item__title">连同一个 Wi-Fi</span>' +
-                    '<span class="step-item__desc">手机和电脑必须在同一局域网，不要用手机热点做桥接。</span>' +
-                  "</span>" +
-                "</li>" +
-                '<li class="step-item" id="lab-step-app">' +
-                  '<span class="step-item__index" aria-hidden="true">2</span>' +
-                  '<span class="step-item__content">' +
-                    '<span class="step-item__title">手机 App 点开始推流</span>' +
-                    '<span class="step-item__desc">屏幕上会显示地址，例如 192.168.2.14:8080。</span>' +
-                  "</span>" +
-                "</li>" +
-                '<li class="step-item" id="lab-step-ip">' +
-                  '<span class="step-item__index" aria-hidden="true">3</span>' +
-                  '<span class="step-item__content">' +
-                    '<span class="step-item__title">把 IP 填到上面并连接</span>' +
-                    '<span class="step-item__desc">服务会先请求 /ping 确认手机在线，再开始接收画面。</span>' +
-                  "</span>" +
-                "</li>" +
-              "</ol>" +
-            "</div>" +
+            '<div class="lab-bottom__body" id="lab-bottom-logs"></div>' +
+            '<div class="lab-bottom__body" id="lab-bottom-diag" hidden></div>' +
           "</section>" +
-
-          // ---- 主区 ---- //
-          '<div class="app-split__main">' +
-            '<div class="app-split">' +
-
-              // ---- 画面 + 指标 ---- //
-              '<div class="app-split__main">' +
-                '<section class="card" aria-labelledby="lab-stage-title">' +
-                  '<div class="card-header">' +
-                    '<h2 class="card-title" id="lab-stage-title">实时画面</h2>' +
-                    '<span class="badge badge-neutral" id="lab-mode-badge">原始</span>' +
-                  "</div>" +
-                  '<div class="card-body">' +
-                    '<div class="stage" id="lab-stage" hidden>' +
-                      '<img id="lab-frame" alt="手机摄像头当前画面，由本地服务解析 MJPEG 流后提供" hidden>' +
-                      '<span class="stage__tag stage__tag--tl" id="lab-tag-mode">原始</span>' +
-                      '<span class="stage__tag stage__tag--tr" id="lab-tag-res">分辨率 —</span>' +
-                      '<span class="stage__tag stage__tag--bl">本地服务解析 MJPEG 流</span>' +
-                      '<span class="stage__tag stage__tag--br" id="lab-tag-state">未连接</span>' +
-                    "</div>" +
-                    '<div class="empty-state" id="lab-empty">' +
-                      '<h3 id="lab-empty-title">还没有画面</h3>' +
-                      '<p id="lab-empty-desc">先在左边填手机 IP 并连接。连接成功后这里会显示摄像头实时画面。</p>' +
-                    "</div>" +
-                    '<div class="metric-strip" id="lab-metrics">' +
-                      '<div class="metric-tile metric-tile--empty" ' +
-                        'title="口径：手机 /ping 自报的采集帧率（手机侧测得）">' +
-                        '<span class="metric-tile__label">手机采集帧率</span>' +
-                        '<span class="metric-tile__value" id="lab-m-phone">—</span>' +
-                        '<span class="metric-tile__note">口径：手机自报</span>' +
-                      "</div>" +
-                      '<div class="metric-tile metric-tile--empty" ' +
-                        'title="口径：电脑每秒成功解析的帧数">' +
-                        '<span class="metric-tile__label">接收帧率</span>' +
-                        '<span class="metric-tile__value" id="lab-m-receive">—</span>' +
-                        '<span class="metric-tile__note">口径：电脑解析成功</span>' +
-                      "</div>" +
-                      '<div class="metric-tile metric-tile--empty" ' +
-                        'title="口径：电脑实际绘制到屏幕的帧数，由本页每显示一帧回调累加">' +
-                        '<span class="metric-tile__label">显示帧率</span>' +
-                        '<span class="metric-tile__value" id="lab-m-display">—</span>' +
-                        '<span class="metric-tile__note">口径：电脑实际绘制</span>' +
-                      "</div>" +
-                      '<div class="metric-tile metric-tile--empty" ' +
-                        'title="口径：手机送出但电脑来不及消费而被丢弃的旧帧，不是坏帧">' +
-                        '<span class="metric-tile__label">丢帧</span>' +
-                        '<span class="metric-tile__value" id="lab-m-dropped">—</span>' +
-                        '<span class="metric-tile__note">口径：被丢弃的旧帧</span>' +
-                      "</div>" +
-                      '<div class="metric-tile metric-tile--empty" ' +
-                        'title="口径：电脑每秒收到的 JPEG 字节数换算">' +
-                        '<span class="metric-tile__label">带宽</span>' +
-                        '<span class="metric-tile__value" id="lab-m-bandwidth">—</span>' +
-                        '<span class="metric-tile__note">口径：下行 Mbps</span>' +
-                      "</div>" +
-                      '<div class="metric-tile metric-tile--empty" ' +
-                        'title="口径：手机 /ping 自报的摄像头分辨率">' +
-                        '<span class="metric-tile__label">分辨率</span>' +
-                        '<span class="metric-tile__value" id="lab-m-resolution">—</span>' +
-                        '<span class="metric-tile__note">口径：手机自报</span>' +
-                      "</div>" +
-                      '<div class="metric-tile metric-tile--empty" ' +
-                        'title="口径：电脑收到的字节中无法解析成 JPEG 的帧数">' +
-                        '<span class="metric-tile__label">无效帧</span>' +
-                        '<span class="metric-tile__value" id="lab-m-invalid">—</span>' +
-                        '<span class="metric-tile__note">口径：解析失败的帧</span>' +
-                      "</div>" +
-                    "</div>" +
-                    '<p class="field-hint">以上都是传输指标。手机推理帧率与各阶段耗时在手机端，' +
-                      "电脑未接入，因此本页不显示。</p>" +
-                  "</div>" +
-                "</section>" +
-              "</div>" +
-
-              // ---- 右栏 360px：检查器 ---- //
-              '<div class="app-split__aside">' +
-                '<section class="card" aria-labelledby="lab-inspector-title">' +
-                  '<div class="card-header">' +
-                    '<h2 class="card-title" id="lab-inspector-title">视觉检查器</h2>' +
-                  "</div>" +
-                  '<div class="card-body">' +
-                    '<div class="mode-segment mode-segment--block" id="lab-mode-segment" ' +
-                      'role="group" aria-label="视觉模式">' +
-                      '<span class="skeleton skeleton--text"></span>' +
-                    "</div>" +
-                    '<div id="lab-params"></div>' +
-                    '<div class="banner banner-info" id="lab-mode-hint">' +
-                      '<div class="banner__content"><p></p></div>' +
-                    "</div>" +
-                    '<hr class="divider">' +
-                    '<div class="actions">' +
-                      '<button class="btn btn-secondary" type="button" id="lab-snapshot-btn" disabled>' +
-                        "保存截图</button>" +
-                      '<span class="btn-reason" id="lab-snapshot-reason">' +
-                        "未连接手机：没有画面可截图。</span>" +
-                    "</div>" +
-                    '<div class="actions">' +
-                      '<a class="btn btn-primary" href="#/dataset" id="lab-goto-dataset">去采集数据</a>' +
-                      '<span class="btn-reason" id="lab-goto-dataset-reason">' +
-                        "正在检测数据集状态…</span>" +
-                    "</div>" +
-                  "</div>" +
-                "</section>" +
-              "</div>" +
-
-            "</div>" +
-          "</div>" +
 
         "</div>";
 
-      // ---- DOM 引用 ----
-      var frameImg = root.querySelector("#lab-frame");
-      var stage = root.querySelector("#lab-stage");
-      var emptyBox = root.querySelector("#lab-empty");
-      var emptyTitle = root.querySelector("#lab-empty-title");
-      var emptyDesc = root.querySelector("#lab-empty-desc");
+      // DOM 引用
+      var ideEl = root.querySelector("#lab-ide");
+      var middleEl = root.querySelector("#lab-middle");
+      var leftDock = root.querySelector("#lab-left-dock");
+      var rightDock = root.querySelector("#lab-right-dock");
+      var bottomDock = root.querySelector("#lab-bottom-dock");
+      var resizeLeft = root.querySelector("#lab-resize-left");
+      var resizeRight = root.querySelector("#lab-resize-right");
+      var resizeBottom = root.querySelector("#lab-resize-bottom");
+      var toggleLeftBtn = root.querySelector("#lab-toggle-left");
+      var toggleRightBtn = root.querySelector("#lab-toggle-right");
+      var toggleBottomBtn = root.querySelector("#lab-toggle-bottom");
+      var resetLayoutBtn = root.querySelector("#lab-reset-layout-btn");
+      var bottomCollapseBtn = root.querySelector("#lab-bottom-collapse-btn");
+
+      var modeSegment = root.querySelector("#lab-mode-segment");
+      var zoomFitBtn = root.querySelector("#lab-zoom-fit");
+      var zoom1xBtn = root.querySelector("#lab-zoom-1x");
+      var gridBtn = root.querySelector("#lab-grid-btn");
+      var pauseBtn = root.querySelector("#lab-pause-btn");
+      var snapshotBtn = root.querySelector("#lab-snapshot-btn");
+
+      var srcPhoneBtn = root.querySelector("#lab-src-phone");
+      var srcSampleBtn = root.querySelector("#lab-src-sample");
+      var srcPhoneDot = root.querySelector("#lab-src-phone-dot");
+      var srcPhoneMeta = root.querySelector("#lab-src-phone-meta");
+      var srcTag = root.querySelector("#lab-src-tag");
+
       var hostInput = root.querySelector("#lab-host");
       var portInput = root.querySelector("#lab-port");
       var connectBtn = root.querySelector("#lab-connect-btn");
-      var disconnectBtn = root.querySelector("#lab-disconnect-btn");
       var reconnectBtn = root.querySelector("#lab-reconnect-btn");
+      var disconnectBtn = root.querySelector("#lab-disconnect-btn");
       var statePill = root.querySelector("#lab-state-pill");
-      var statePillText = root.querySelector("#lab-state-pill-text");
       var connectError = root.querySelector("#lab-connect-error");
-      var steps = {
-        wifi: root.querySelector("#lab-step-wifi"),
-        app: root.querySelector("#lab-step-app"),
-        ip: root.querySelector("#lab-step-ip"),
-      };
-      var modeSegment = root.querySelector("#lab-mode-segment");
+
+      var resDataset = root.querySelector("#lab-res-dataset");
+      var resModel = root.querySelector("#lab-res-model");
+
+      var viewport = root.querySelector("#lab-viewport");
+      var frameWrap = root.querySelector("#lab-frame-wrap");
+      var frameImg = root.querySelector("#lab-frame");
+      var sampleCanvas = root.querySelector("#lab-sample-canvas");
+      var sampleSrcImg = root.querySelector("#lab-sample-src");
+      var standby = root.querySelector("#lab-standby");
+      var standbyTitle = root.querySelector("#lab-standby-title");
+      var standbyDesc = root.querySelector("#lab-standby-desc");
+      var standbyFocusIp = root.querySelector("#lab-standby-focus-ip");
+      var standbyUseSample = root.querySelector("#lab-standby-use-sample");
+
+      var hudMode = root.querySelector("#lab-hud-mode");
+      var hudSource = root.querySelector("#lab-hud-source");
+      var hudRes = root.querySelector("#lab-hud-res");
+      var hudState = root.querySelector("#lab-hud-state");
+      var hudFps = root.querySelector("#lab-hud-fps");
+
       var paramsBox = root.querySelector("#lab-params");
-      var modeHint = root.querySelector("#lab-mode-hint");
       var modeBadge = root.querySelector("#lab-mode-badge");
-      var tagMode = root.querySelector("#lab-tag-mode");
-      var tagRes = root.querySelector("#lab-tag-res");
-      var tagState = root.querySelector("#lab-tag-state");
-      var snapshotBtn = root.querySelector("#lab-snapshot-btn");
+      var modeHint = root.querySelector("#lab-mode-hint");
+      var contourLegend = root.querySelector("#lab-contour-legend");
+      var resetParamsBtn = root.querySelector("#lab-reset-params-btn");
       var snapshotReason = root.querySelector("#lab-snapshot-reason");
       var gotoReason = root.querySelector("#lab-goto-dataset-reason");
 
-      var metricTiles = {
-        phone: root.querySelector("#lab-m-phone").closest(".metric-tile"),
-        receive: root.querySelector("#lab-m-receive").closest(".metric-tile"),
-        display: root.querySelector("#lab-m-display").closest(".metric-tile"),
-        dropped: root.querySelector("#lab-m-dropped").closest(".metric-tile"),
-        bandwidth: root.querySelector("#lab-m-bandwidth").closest(".metric-tile"),
-        resolution: root.querySelector("#lab-m-resolution").closest(".metric-tile"),
-        invalid: root.querySelector("#lab-m-invalid").closest(".metric-tile"),
-      };
+      var bottomLogs = root.querySelector("#lab-bottom-logs");
+      var bottomDiag = root.querySelector("#lab-bottom-diag");
+      var bottomStatus = root.querySelector("#lab-bottom-status");
+      var bottomPeek = root.querySelector("#lab-bottom-peek");
+      var clearLogsBtn = root.querySelector("#lab-clear-logs-btn");
+
       var metricNodes = {
         phone: root.querySelector("#lab-m-phone"),
         receive: root.querySelector("#lab-m-receive"),
@@ -262,219 +374,677 @@
         dropped: root.querySelector("#lab-m-dropped"),
         bandwidth: root.querySelector("#lab-m-bandwidth"),
         resolution: root.querySelector("#lab-m-resolution"),
-        invalid: root.querySelector("#lab-m-invalid"),
       };
 
-      // ---- 页面状态 ----
-      var timers = { frame: null, status: null };
-      var paramDebounce = null;
-      var pendingParams = {};
-      var lastDisplayedAt = 0;
-      var frameRequestSeq = 0;     // 只接受最新一次取帧结果，避免乱序覆盖
-      var lastGoodUrl = "";        // 最近一次成功加载的帧（中断时保留它，不显示裂图）
-      var everHadFrame = false;    // 区分"从未有过画面"与"有过但中断"
+      // ---- 状态与生命周期追踪 ----
       var destroyed = false;
+      var frameTimer = null;
+      var statusTimer = null;
+      var paramDebounce = null;
+      var resizeDebounce = null;
+      var activeDragCleanup = null;
+      var frameInFlight = false; // 串行帧锁：绝不发出重叠视频请求
+      var statusInFlight = false;
+      var pendingParams = {};
+      var currentVision = { mode: "original", mode_label: "原始", params: [], hint: "", modes: [] };
+      var localParams = Object.assign({}, DEFAULT_VISION_PARAMS);
+      var sourceKind = "phone";
+      var paused = false;
+      var lastDisplayedAt = 0;
+      var frameRequestSeq = 0;
+      var lastGoodUrl = "";
+      var everHadFrame = false;
       var lastStatus = null;
+      var samplePixels = null;
 
-      // ---- 小工具 ----
-      function setMetric(key, value, unit) {
-        var node = metricNodes[key];
-        var tile = metricTiles[key];
-        node.innerHTML = PVL.metricValue(value, unit, "未采集");
-        var empty = (value === null || value === undefined || value === "");
-        if (tile) tile.classList.toggle("metric-tile--empty", empty);
+      // ---- 异常尺寸保护与面板布局控制 ----
+      function clampLayoutToViewport() {
+        var winW = (typeof window !== "undefined" && Number(window.innerWidth)) || 1280;
+        var winH = (typeof window !== "undefined" && Number(window.innerHeight)) || 720;
+        var totalW = (middleEl && middleEl.clientWidth) || (winW - 220);
+        var totalH = (ideEl && ideEl.clientHeight) || (winH - 44);
+        if (totalW > 520) {
+          var lw = layout.leftCollapsed ? 0 : layout.leftWidth;
+          var rw = layout.rightCollapsed ? 0 : layout.rightWidth;
+          var maxCombined = Math.max(320, totalW - MIN_CANVAS_W);
+          if (lw + rw > maxCombined) {
+            var ratio = maxCombined / (lw + rw);
+            if (!layout.leftCollapsed) layout.leftWidth = Math.max(188, Math.floor(lw * ratio));
+            if (!layout.rightCollapsed) layout.rightWidth = Math.max(228, Math.floor(rw * ratio));
+          }
+        }
+        if (totalH > 320 && !layout.bottomCollapsed) {
+          var maxH = Math.max(92, Math.floor(totalH * 0.42));
+          if (layout.bottomHeight > maxH) layout.bottomHeight = maxH;
+        }
+        if (ideEl && ideEl.style && typeof ideEl.style.setProperty === "function") {
+          ideEl.style.setProperty("--lab-left-w", layout.leftWidth + "px");
+          ideEl.style.setProperty("--lab-right-w", layout.rightWidth + "px");
+          ideEl.style.setProperty("--lab-bottom-h", layout.bottomHeight + "px");
+        }
       }
 
-      function showConnectError(code, message) {
-        var info = PVL.describeError({ code: code, message: message });
-        connectError.hidden = false;
-        connectError.className = "banner banner-danger";
-        connectError.innerHTML =
-          '<div class="banner__content">' +
-          '<span class="banner__title">没有连上</span>' +
-          '<span class="banner__body">' + PVL.escapeHtml(info.message) + "</span>" +
-          (info.hint
-            ? '<span class="banner__body">' + PVL.escapeHtml(info.hint) + "</span>"
-            : "") +
+      function applyDockState() {
+        clampLayoutToViewport();
+        leftDock.classList.toggle("is-collapsed", layout.leftCollapsed);
+        resizeLeft.classList.toggle("is-hidden-handle", layout.leftCollapsed);
+        toggleLeftBtn.classList.toggle("is-active", !layout.leftCollapsed);
+        toggleLeftBtn.setAttribute("aria-pressed", String(!layout.leftCollapsed));
+
+        rightDock.classList.toggle("is-collapsed", layout.rightCollapsed);
+        resizeRight.classList.toggle("is-hidden-handle", layout.rightCollapsed);
+        toggleRightBtn.classList.toggle("is-active", !layout.rightCollapsed);
+        toggleRightBtn.setAttribute("aria-pressed", String(!layout.rightCollapsed));
+
+        bottomDock.classList.toggle("is-collapsed", layout.bottomCollapsed);
+        resizeBottom.classList.toggle("is-hidden-handle", layout.bottomCollapsed);
+        toggleBottomBtn.classList.toggle("is-active", !layout.bottomCollapsed);
+        toggleBottomBtn.setAttribute("aria-pressed", String(!layout.bottomCollapsed));
+        bottomCollapseBtn.textContent = layout.bottomCollapsed ? "展开日志" : "收起";
+      }
+
+      toggleLeftBtn.addEventListener("click", function () {
+        layout.leftCollapsed = !layout.leftCollapsed;
+        applyDockState();
+        persistLayout(layout);
+      });
+      toggleRightBtn.addEventListener("click", function () {
+        layout.rightCollapsed = !layout.rightCollapsed;
+        applyDockState();
+        persistLayout(layout);
+      });
+      function toggleBottom() {
+        layout.bottomCollapsed = !layout.bottomCollapsed;
+        applyDockState();
+        persistLayout(layout);
+      }
+      toggleBottomBtn.addEventListener("click", toggleBottom);
+      bottomCollapseBtn.addEventListener("click", toggleBottom);
+
+      resetLayoutBtn.addEventListener("click", function () {
+        layout = defaultLayout();
+        applyDockState();
+        persistLayout(layout);
+        PVL.toast("已恢复默认面板布局", "info");
+      });
+
+      function onWindowResize() {
+        if (resizeDebounce) clearTimeout(resizeDebounce);
+        resizeDebounce = setTimeout(function () {
+          if (!destroyed) clampLayoutToViewport();
+        }, 120);
+      }
+      if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
+        window.addEventListener("resize", onWindowResize);
+      }
+
+      // 使用 rAF 节流的流畅拖拽调整（离开页面时自动解绑）
+      function bindResizer(handle, axis, onDelta) {
+        if (!handle) return;
+        handle.addEventListener("mousedown", function (startEvt) {
+          startEvt.preventDefault();
+          handle.classList.add("is-dragging");
+          ideEl.classList.add(axis === "x" ? "is-resizing" : "is-resizing-y");
+          var lastPos = axis === "x" ? startEvt.clientX : startEvt.clientY;
+          var rafPending = false;
+          var accum = 0;
+
+          function onMove(ev) {
+            var cur = axis === "x" ? ev.clientX : ev.clientY;
+            accum += (cur - lastPos);
+            lastPos = cur;
+            if (!rafPending) {
+              rafPending = true;
+              requestAnimationFrame(function () {
+                rafPending = false;
+                if (destroyed) return;
+                onDelta(accum);
+                accum = 0;
+                clampLayoutToViewport();
+              });
+            }
+          }
+          function stopDrag() {
+            handle.classList.remove("is-dragging");
+            ideEl.classList.remove("is-resizing", "is-resizing-y");
+            document.removeEventListener("mousemove", onMove);
+            document.removeEventListener("mouseup", stopDrag);
+            activeDragCleanup = null;
+            persistLayout(layout);
+          }
+          activeDragCleanup = stopDrag;
+          document.addEventListener("mousemove", onMove);
+          document.addEventListener("mouseup", stopDrag);
+        });
+      }
+
+      bindResizer(resizeLeft, "x", function (dx) {
+        layout.leftWidth = Math.max(188, Math.min(320, layout.leftWidth + dx));
+      });
+      bindResizer(resizeRight, "x", function (dx) {
+        layout.rightWidth = Math.max(228, Math.min(360, layout.rightWidth - dx));
+      });
+      bindResizer(resizeBottom, "y", function (dy) {
+        layout.bottomHeight = Math.max(92, Math.min(300, layout.bottomHeight - dy));
+      });
+
+      // ---- 底部日志与诊断 ----
+      function renderLogs() {
+        var logs = PVL.getLogs ? PVL.getLogs() : [];
+        if (!logs.length) {
+          bottomLogs.innerHTML = '<div class="field-hint">暂无会话日志。</div>';
+          bottomPeek.textContent = "";
+          return;
+        }
+        var latest = logs[logs.length - 1];
+        bottomPeek.textContent = latest ? (latest.time + " [" + latest.source + "] " + latest.message) : "";
+        bottomLogs.innerHTML = logs.map(function (item) {
+          return '<div class="lab-log-entry lab-log-entry--' + esc(item.level) + '">' +
+            '<span class="lab-log-entry__time">' + esc(item.time) + "</span>" +
+            '<span class="lab-log-entry__src">[' + esc(item.source) + "]</span>" +
+            '<span class="lab-log-entry__msg">' + esc(item.message) + "</span>" +
+          "</div>";
+        }).join("");
+        bottomLogs.scrollTop = bottomLogs.scrollHeight;
+      }
+
+      function renderDiag(status) {
+        var d = status || {};
+        bottomDiag.innerHTML =
+          '<div class="lab-diag-grid">' +
+            '<div class="lab-diag-item"><span>拉流架构</span><span>MJPEG → /api/vision/frame（串行防堆叠）</span></div>' +
+            '<div class="lab-diag-item"><span>流端点</span><span>' + esc(d.connected ? (d.stream_url || "—") : "—") + "</span></div>" +
+            '<div class="lab-diag-item"><span>连接状态机</span><span>' + esc(d.state_label || d.state || "disconnected") + "</span></div>" +
+            '<div class="lab-diag-item"><span>累计接收 / 无效帧</span><span>' + esc(d.connected ? (d.received_frames + " / " + d.invalid_frames) : "—") + "</span></div>" +
+            '<div class="lab-diag-item"><span>最新帧龄</span><span>' + esc(d.connected ? (d.frame_age_seconds + " s") : "—") + "</span></div>" +
+            '<div class="lab-diag-item"><span>帧节拍 / 质量</span><span>' + FRAME_INTERVAL_MS + " ms · JPEG Q=" + FRAME_QUALITY + "</span></div>" +
           "</div>";
       }
 
-      function clearConnectError() {
-        connectError.hidden = true;
-        connectError.innerHTML = "";
+      root.querySelectorAll("[data-btab]").forEach(function (tab) {
+        tab.addEventListener("click", function () {
+          var target = tab.getAttribute("data-btab");
+          root.querySelectorAll("[data-btab]").forEach(function (t) {
+            var active = t === tab;
+            t.classList.toggle("is-active", active);
+            t.setAttribute("aria-selected", String(active));
+          });
+          bottomLogs.hidden = target !== "logs";
+          bottomDiag.hidden = target !== "diag";
+          if (layout.bottomCollapsed) {
+            layout.bottomCollapsed = false;
+            applyDockState();
+            persistLayout(layout);
+          }
+        });
+      });
+
+      clearLogsBtn.addEventListener("click", function () {
+        if (PVL.clearLogs) PVL.clearLogs();
+        renderLogs();
+      });
+
+      function onLogUpdate() {
+        if (!destroyed) renderLogs();
+      }
+      document.addEventListener("pvl:log", onLogUpdate);
+      document.addEventListener("pvl:log-clear", onLogUpdate);
+
+      // ---- 本地示例图客户端滤波（清晰隔离非实时演练） ----
+      function renderSampleCanvas() {
+        if (destroyed || sourceKind !== "sample") return;
+        if (!sampleSrcImg.complete || !sampleSrcImg.naturalWidth) return;
+        var ctx = sampleCanvas.getContext("2d", { willReadFrequently: true });
+        if (!ctx) return;
+
+        var w = sampleCanvas.width;
+        var h = sampleCanvas.height;
+        if (!samplePixels) {
+          ctx.drawImage(sampleSrcImg, 0, 0, w, h);
+          samplePixels = ctx.getImageData(0, 0, w, h);
+        }
+
+        var mode = currentVision.mode || "original";
+        if (mode === "original") {
+          ctx.putImageData(samplePixels, 0, 0);
+          return;
+        }
+
+        var src = samplePixels.data;
+        var out = ctx.createImageData(w, h);
+        var dst = out.data;
+
+        if (mode === "gray" || mode === "canny") {
+          var gray = new Float32Array(w * h);
+          for (var i = 0; i < gray.length; i++) {
+            gray[i] = src[i * 4] * 0.299 + src[i * 4 + 1] * 0.587 + src[i * 4 + 2] * 0.114;
+          }
+          var low = Number(localParams.canny_low) || 50;
+          var high = Math.max(low + 1, Number(localParams.canny_high) || 150);
+          for (var y = 0; y < h; y++) {
+            for (var x = 0; x < w; x++) {
+              var idx = y * w + x;
+              var val = gray[idx];
+              if (mode === "canny") {
+                val = 0;
+                if (x > 0 && y > 0 && x < w - 1 && y < h - 1) {
+                  var gx = -gray[idx - w - 1] + gray[idx - w + 1] - 2 * gray[idx - 1] + 2 * gray[idx + 1] - gray[idx + w - 1] + gray[idx + w + 1];
+                  var gy = -gray[idx - w - 1] - 2 * gray[idx - w] - gray[idx - w + 1] + gray[idx + w - 1] + 2 * gray[idx + w] + gray[idx + w + 1];
+                  var mag = Math.hypot(gx, gy);
+                  val = mag >= high ? 255 : (mag >= low ? 140 : 0);
+                }
+              }
+              dst[idx * 4] = dst[idx * 4 + 1] = dst[idx * 4 + 2] = val;
+              dst[idx * 4 + 3] = 255;
+            }
+          }
+          ctx.putImageData(out, 0, 0);
+          return;
+        }
+
+        var hMin = Number(localParams.h_min) || 0;
+        var hMax = Number(localParams.h_max);
+        var sMin = Number(localParams.s_min) || 0;
+        var sMax = Number(localParams.s_max);
+        var vMin = Number(localParams.v_min) || 0;
+        var vMax = Number(localParams.v_max);
+        var minArea = Number(localParams.contour_min_area) || 500;
+
+        var mask = new Uint8Array(w * h);
+        for (var p = 0; p < w * h; p++) {
+          var r = src[p * 4] / 255;
+          var g = src[p * 4 + 1] / 255;
+          var b = src[p * 4 + 2] / 255;
+          var mx = Math.max(r, g, b);
+          var mn = Math.min(r, g, b);
+          var diff = mx - mn;
+          var hue = 0;
+          if (diff > 0) {
+            if (mx === r) hue = 60 * (((g - b) / diff) % 6);
+            else if (mx === g) hue = 60 * ((b - r) / diff + 2);
+            else hue = 60 * ((r - g) / diff + 4);
+            if (hue < 0) hue += 360;
+          }
+          var oh = Math.round(hue / 2);
+          var os = Math.round((mx === 0 ? 0 : diff / mx) * 255);
+          var ov = Math.round(mx * 255);
+          var hit = oh >= hMin && oh <= hMax && os >= sMin && os <= sMax && ov >= vMin && ov <= vMax;
+          mask[p] = hit ? 1 : 0;
+          if (mode === "hsv") {
+            var mv = hit ? 255 : 0;
+            dst[p * 4] = dst[p * 4 + 1] = dst[p * 4 + 2] = mv;
+            dst[p * 4 + 3] = 255;
+          }
+        }
+
+        if (mode === "hsv") {
+          ctx.putImageData(out, 0, 0);
+          return;
+        }
+
+        ctx.putImageData(samplePixels, 0, 0);
+        var imgData = ctx.getImageData(0, 0, w, h);
+        var data = imgData.data;
+        var minX = w, minY = h, maxX = 0, maxY = 0, area = 0;
+        for (var cy = 1; cy < h - 1; cy++) {
+          for (var cx = 1; cx < w - 1; cx++) {
+            var k = cy * w + cx;
+            if (!mask[k]) continue;
+            area++;
+            if (cx < minX) minX = cx;
+            if (cx > maxX) maxX = cx;
+            if (cy < minY) minY = cy;
+            if (cy > maxY) maxY = cy;
+            if (!mask[k - 1] || !mask[k + 1] || !mask[k - w] || !mask[k + w]) {
+              data[k * 4] = 34; data[k * 4 + 1] = 197; data[k * 4 + 2] = 94;
+            }
+          }
+        }
+        ctx.putImageData(imgData, 0, 0);
+        if (area >= minArea && maxX > minX && maxY > minY) {
+          var bw = maxX - minX;
+          var bh = maxY - minY;
+          var centerX = Math.round(minX + bw / 2);
+          var centerY = Math.round(minY + bh / 2);
+          ctx.strokeStyle = "#3B82F6";
+          ctx.lineWidth = 2;
+          ctx.strokeRect(minX, minY, bw, bh);
+          ctx.fillStyle = "#EF4444";
+          ctx.beginPath();
+          ctx.arc(centerX, centerY, 4, 0, Math.PI * 2);
+          ctx.fill();
+          var coordLabel = "(" + centerX + ", " + centerY + ")";
+          ctx.font = "12px ui-monospace, Consolas, monospace";
+          var tw = ctx.measureText(coordLabel).width;
+          ctx.fillStyle = "rgba(16, 17, 18, 0.78)";
+          ctx.fillRect(centerX + 7, centerY - 11, tw + 10, 18);
+          ctx.fillStyle = "#FCA5A5";
+          ctx.fillText(coordLabel, centerX + 12, centerY + 2);
+        }
       }
 
-      function markSteps(state) {
-        // state: idle | connected | error —— 三步说明随真实状态点亮。
-        steps.wifi.classList.toggle("is-active", state === "idle");
-        steps.wifi.classList.toggle("is-done", state !== "idle");
-        steps.app.classList.toggle("is-active", state === "connected");
-        steps.app.classList.toggle("is-done", state === "error");
-        steps.ip.classList.toggle("is-active", state === "error");
-        steps.ip.classList.toggle("is-done", state === "connected");
-      }
+      sampleSrcImg.addEventListener("load", function () {
+        if (sourceKind === "sample") renderSampleCanvas();
+      });
 
-      function setPill(kind, text, title) {
-        statePill.classList.remove("pill-neutral", "pill-success", "pill-warning",
-                                   "pill-danger", "pill-live");
-        statePill.classList.add("pill-" + kind);
-        statePillText.textContent = text;
-        if (title) statePill.title = title;
-      }
+      function setSource(kind) {
+        sourceKind = kind === "sample" ? "sample" : "phone";
+        srcPhoneBtn.classList.toggle("is-selected", sourceKind === "phone");
+        srcSampleBtn.classList.toggle("is-selected", sourceKind === "sample");
+        srcSampleBtn.classList.toggle("is-selected-sample", sourceKind === "sample");
+        srcTag.textContent = sourceKind === "phone" ? "MJPEG" : "SAMPLE";
 
-      // ---- 画面：空态分三种说清 ----
-      function showEmpty(kind) {
-        stage.classList.remove("is-stale");
-        if (kind === "not_connected" || kind === "never_streamed") {
-          // 从未有过画面：不摆一个空画布，直接给空状态与下一步。
-          stage.hidden = true;
+        if (sourceKind === "sample") {
+          stopFrameLoop();
+          standby.hidden = true;
+          frameWrap.hidden = false;
+          frameWrap.classList.remove("is-stale");
           frameImg.hidden = true;
-          emptyBox.hidden = false;
-          if (kind === "not_connected") {
-            emptyTitle.textContent = "还没有画面";
-            emptyDesc.textContent =
-              "手机未连接：在左边填 IP 并点“连接”。连接成功后这里显示摄像头实时画面。";
-          } else {
-            emptyTitle.textContent = "已连接，但还没有收到画面";
-            emptyDesc.textContent =
-              "连接本身是通的（手机应答了 /ping），但还没有解析出任何一帧。" +
-              "请确认手机 App 已经点了“开始推流”，且与电脑在同一局域网。";
+          sampleCanvas.hidden = false;
+          hudSource.textContent = "本地示例图 · 非实时设备";
+          hudSource.className = "lab-hud-chip lab-hud-chip--warn";
+          hudRes.textContent = "640 × 465 (示例)";
+          hudState.textContent = "离线演练";
+          hudState.className = "lab-hud-chip lab-hud-chip--warn";
+          hudFps.textContent = "非实时流";
+          bottomStatus.textContent = "本地示例图演练（非实时设备）";
+          renderMetrics(null, { connected: false });
+          renderSampleCanvas();
+          logLine("info", "lab", "已切换至本地示例图（jade-study.jpg，非实时设备）");
+        } else {
+          sampleCanvas.hidden = true;
+          hudSource.textContent = "真实手机流 · 本地服务解析";
+          hudSource.className = "lab-hud-chip";
+          renderStatus(lastStatus || { connected: false, state: "disconnected" });
+          scheduleNextFrame();
+          logLine("info", "lab", "已切换至真实手机 MJPEG 流");
+        }
+      }
+
+      srcPhoneBtn.addEventListener("click", function () { setSource("phone"); });
+      srcSampleBtn.addEventListener("click", function () { setSource("sample"); });
+      standbyUseSample.addEventListener("click", function () { setSource("sample"); });
+      standbyFocusIp.addEventListener("click", function () {
+        if (layout.leftCollapsed) {
+          layout.leftCollapsed = false;
+          applyDockState();
+          persistLayout(layout);
+        }
+        hostInput.focus();
+      });
+
+      zoomFitBtn.addEventListener("click", function () {
+        viewport.classList.remove("is-actual-size");
+        zoomFitBtn.classList.add("is-active");
+        zoomFitBtn.setAttribute("aria-pressed", "true");
+        zoom1xBtn.classList.remove("is-active");
+        zoom1xBtn.setAttribute("aria-pressed", "false");
+      });
+      zoom1xBtn.addEventListener("click", function () {
+        viewport.classList.add("is-actual-size");
+        zoom1xBtn.classList.add("is-active");
+        zoom1xBtn.setAttribute("aria-pressed", "true");
+        zoomFitBtn.classList.remove("is-active");
+        zoomFitBtn.setAttribute("aria-pressed", "false");
+      });
+      gridBtn.addEventListener("click", function () {
+        var on = viewport.classList.toggle("has-grid");
+        gridBtn.classList.toggle("is-active", on);
+        gridBtn.setAttribute("aria-pressed", String(on));
+      });
+      function togglePause() {
+        paused = !paused;
+        pauseBtn.innerHTML = (paused ? ico("play", 12) : ico("pause", 12)) + " <span>" + (paused ? "继续" : "暂停") + "</span>";
+        if (sourceKind === "phone" && lastStatus && lastStatus.connected) {
+          hudState.textContent = paused ? "已暂停预览" : (lastStatus.frame_stale ? "画面中断" : "推流中");
+        }
+        if (!paused) scheduleNextFrame();
+        logLine("info", "lab", paused ? "视口帧刷新已暂停" : "视口帧刷新已恢复");
+      }
+      pauseBtn.addEventListener("click", togglePause);
+
+      viewport.addEventListener("contextmenu", function (event) {
+        if (!PVL.showContextMenu) return;
+        event.preventDefault();
+        var connected = Boolean(lastStatus && lastStatus.connected);
+        PVL.showContextMenu(event.clientX, event.clientY, [
+          { label: "适应视口大小", action: function () { zoomFitBtn.click(); } },
+          { label: "原始 1:1 比例", action: function () { zoom1xBtn.click(); } },
+          { label: viewport.classList.contains("has-grid") ? "隐藏参考网格" : "显示参考网格", action: function () { gridBtn.click(); } },
+          { sep: true },
+          { label: paused ? "继续帧刷新" : "暂停帧刷新", shortcut: "Space", action: togglePause },
+          { label: "保存原图截图", shortcut: "S", disabled: !connected || (lastStatus && lastStatus.frame_stale), action: function () { snapshotBtn.click(); } },
+          { sep: true },
+          { label: sourceKind === "sample" ? "切回真实手机流" : "加载本地示例图", action: function () { setSource(sourceKind === "sample" ? "phone" : "sample"); } },
+          { label: "恢复默认面板布局", action: function () { resetLayoutBtn.click(); } },
+        ]);
+      });
+
+      // ---- 遥测与状态 ----
+      function setMetric(key, html) {
+        if (metricNodes[key]) metricNodes[key].innerHTML = html;
+      }
+
+      function renderMetrics(metrics, status) {
+        var connected = Boolean(status && status.connected && sourceKind === "phone");
+        if (!connected) {
+          Object.keys(metricNodes).forEach(function (k) {
+            setMetric(k, PVL.metricValue(null, "", "未采集"));
+          });
+          if (sourceKind === "phone") {
+            hudRes.textContent = "—";
+            hudFps.textContent = "RX — fps";
           }
           return;
         }
-        // 有过画面但中断 / 重连：保留最后一帧（标注中断），不假装还在播放。
-        stage.hidden = false;
-        emptyBox.hidden = false;
-        if (everHadFrame) {
-          frameImg.hidden = false;
-          stage.classList.add("is-stale");
-          emptyTitle.textContent = kind === "reconnecting" ? "正在重连" : "画面已中断";
-          emptyDesc.textContent = kind === "reconnecting"
-            ? "服务正在自动重连手机推流。重连成功前画面不会更新，上面是中断前的最后一帧。"
-            : "已经很久没有收到新帧。请检查手机是否退出推流、Wi-Fi 是否切换，然后点“重新连接”。" +
-              "上面是中断前的最后一帧（已降饱和），指标保留最后一次真实值，不会清零假装正常。";
-        } else {
+        var m = metrics || {};
+        setMetric("phone", PVL.metricValue(m.phone_capture_fps, " fps", "未采集"));
+        setMetric("receive", PVL.metricValue(m.pc_receive_fps, " fps", "未采集"));
+        setMetric("display", PVL.metricValue(m.pc_display_fps, " fps", "未采集"));
+        setMetric("dropped", m.dropped_frames !== null && m.dropped_frames !== undefined
+          ? (esc(String(m.dropped_frames)) + " / " + esc(String(m.invalid_frames || 0)) + " 帧")
+          : PVL.metricValue(null, "", "未采集"));
+        var kb = m.average_jpeg_bytes ? Number((m.average_jpeg_bytes / 1024).toFixed(1)) : null;
+        setMetric("bandwidth", m.bandwidth_mbps !== null && m.bandwidth_mbps !== undefined
+          ? (PVL.metricValue(m.bandwidth_mbps, " Mbps", "未采集") + (kb !== null ? (" · " + kb + " KB") : ""))
+          : PVL.metricValue(null, "", "未采集"));
+        setMetric("resolution", PVL.metricValue(m.resolution || null, "", "未采集"));
+        hudRes.textContent = m.resolution || "—";
+        hudFps.textContent = "RX " + (m.pc_receive_fps !== null && m.pc_receive_fps !== undefined ? m.pc_receive_fps : "—") + " fps";
+      }
+
+      function showPhoneStandby(kind) {
+        if (sourceKind !== "phone") return;
+        frameWrap.classList.remove("is-stale");
+        if (kind === "not_connected" || kind === "never_streamed") {
+          frameWrap.hidden = true;
           frameImg.hidden = true;
-          emptyTitle.textContent = kind === "reconnecting" ? "正在重连" : "画面中断";
-          emptyDesc.textContent = kind === "reconnecting"
-            ? "服务正在自动重连手机推流，重连成功后会自动开始显示画面。"
-            : "画面已中断。请检查手机是否退出推流、Wi-Fi 是否切换，然后点“重新连接”。";
+          standby.hidden = false;
+          if (kind === "not_connected") {
+            standbyTitle.textContent = "等待旧手机视频流接入";
+            standbyDesc.textContent = "在左侧填写手机局域网 IP（默认端口 8080）建立推流会话；手边没有手机时，可加载内置本地示例图体验 5 种视觉模式与实时调参。";
+          } else {
+            standbyTitle.textContent = "已握手，等待第一帧画面";
+            standbyDesc.textContent = "主机已收到手机 /ping 应答，尚未解析出有效 JPEG 帧。请确认手机 App 已点击“开始推流”。";
+          }
+          return;
+        }
+        if (everHadFrame) {
+          standby.hidden = true;
+          frameWrap.hidden = false;
+          frameImg.hidden = false;
+          frameWrap.classList.add("is-stale");
+        } else {
+          frameWrap.hidden = true;
+          standby.hidden = false;
+          standbyTitle.textContent = kind === "reconnecting" ? "正在自动重连…" : "视频流已中断";
+          standbyDesc.textContent = "长时间未收到新帧。请确认手机 App 仍处于前台推流，然后点击左侧“重连”。";
         }
       }
 
-      function showStage() {
-        stage.hidden = false;
-        emptyBox.hidden = true;
-        stage.classList.remove("is-stale");
+      function showLiveStage() {
+        if (sourceKind !== "phone") return;
+        standby.hidden = true;
+        frameWrap.hidden = false;
+        frameWrap.classList.remove("is-stale");
         frameImg.hidden = false;
       }
 
-      // ---- 指标 ----
-      function renderMetrics(metrics, status) {
-        var connected = !!(status && status.connected);
+      function resetDisconnectedMedia() {
+        stopFrameLoop();
+        frameRequestSeq++;
+        frameInFlight = false;
+        lastGoodUrl = "";
+        everHadFrame = false;
+        frameImg.onload = null;
+        frameImg.onerror = null;
+        frameImg.removeAttribute("src");
+        frameImg.hidden = true;
+      }
+
+      function renderStatus(status) {
+        var d = status || { connected: false, state: "disconnected" };
+        var connected = Boolean(d.connected);
+        connectBtn.textContent = connected ? "重新连接" : "连接";
+        disconnectBtn.disabled = !connected;
+        reconnectBtn.disabled = !connected;
+
+        srcPhoneDot.className = "status-dot";
         if (!connected) {
-          Object.keys(metricNodes).forEach(function (key) {
-            setMetric(key, null, "");
-          });
-          tagRes.textContent = "分辨率 —";
+          statePill.className = "badge badge-neutral";
+          statePill.textContent = "离线";
+          srcPhoneMeta.textContent = "离线";
+          snapshotBtn.disabled = true;
+          snapshotReason.textContent = "离线状态：没有实时画面可截图。";
+          if (sourceKind === "phone") {
+            resetDisconnectedMedia();
+            hudState.textContent = "离线";
+            hudState.className = "lab-hud-chip";
+            bottomStatus.textContent = "设备离线";
+            showPhoneStandby("not_connected");
+            renderMetrics(null, d);
+          }
+          renderDiag(d);
           return;
         }
-        var m = metrics || {};
-        setMetric("phone", m.phone_capture_fps, "fps");
-        setMetric("receive", m.pc_receive_fps, "fps");
-        setMetric("display", m.pc_display_fps, "fps");
-        setMetric("dropped", m.dropped_frames, "帧");
-        setMetric("bandwidth", m.bandwidth_mbps, "Mbps");
-        setMetric("invalid", m.invalid_frames, "帧");
-        setMetric("resolution", m.resolution || null, "");
-        tagRes.textContent = "分辨率 " + (m.resolution || "—");
-      }
 
-      // ---- 视觉模式 ----
-      function renderModes(state) {
-        var modes = state.modes || [];
-        modeSegment.innerHTML = modes.map(function (mode) {
-          var active = mode.id === state.mode;
-          return '<button class="' + (active ? "is-active" : "") + '" type="button" ' +
-            'data-mode="' + PVL.escapeHtml(mode.id) + '" ' +
-            'aria-pressed="' + (active ? "true" : "false") + '">' +
-            PVL.escapeHtml(mode.label) + "</button>";
-        }).join("");
-        modeSegment.classList.add("is-active");
-        var label = state.mode_label || state.mode;
-        modeBadge.textContent = label;
-        modeBadge.className = "badge " + (state.mode === "original"
-          ? "badge-neutral" : "badge-info");
-        tagMode.textContent = label;
-      }
-
-      function renderParams(state) {
-        var params = state.params || [];
-        if (!params.length) {
-          paramsBox.innerHTML =
-            '<p class="field-hint">该模式没有可调参数，只做帧直通。' +
-            "切换到“Canny 边缘 / HSV 颜色 / 轮廓”会出现阈值滑块。</p>";
-          return;
+        srcPhoneMeta.textContent = (d.device || "Android") + " · " + (d.host || "");
+        if (d.state === "Streaming") {
+          var stale = Boolean(d.frame_stale);
+          statePill.className = "badge " + (stale ? "badge-warning" : "badge-success");
+          statePill.textContent = stale ? "画面中断" : "推流中";
+          srcPhoneDot.classList.add(stale ? "status-dot--amber" : "status-dot--green");
+          snapshotBtn.disabled = stale;
+          snapshotReason.textContent = stale
+            ? "当前无新帧，暂不可截图。"
+            : "点击截图（S）将保存手机原始画面（不叠加滤镜）。";
+          if (sourceKind === "phone") {
+            hudState.textContent = paused ? "已暂停预览" : (stale ? "画面中断" : "推流中");
+            hudState.className = "lab-hud-chip " + (stale ? "lab-hud-chip--warn" : "lab-hud-chip--live");
+            bottomStatus.textContent = stale
+              ? ("画面中断 · 帧龄 " + d.frame_age_seconds + "s")
+              : ((d.device || "手机") + " · " + d.host + ":" + d.port);
+            if (stale) showPhoneStandby("interrupted");
+            else if (!everHadFrame) showPhoneStandby("never_streamed");
+            else showLiveStage();
+            scheduleNextFrame();
+          }
+        } else if (d.state === "Error") {
+          statePill.className = "badge badge-danger";
+          statePill.textContent = "连接异常";
+          srcPhoneDot.classList.add("status-dot--red");
+          snapshotBtn.disabled = true;
+          snapshotReason.textContent = "连接异常：" + (d.last_error || "请重新连接");
+          if (sourceKind === "phone") {
+            hudState.textContent = "连接异常";
+            hudState.className = "lab-hud-chip lab-hud-chip--warn";
+            bottomStatus.textContent = "连接异常";
+            showPhoneStandby("interrupted");
+          }
+        } else {
+          statePill.className = "badge badge-warning";
+          statePill.textContent = d.state_label || d.state;
+          srcPhoneDot.classList.add("status-dot--amber");
+          snapshotBtn.disabled = true;
+          snapshotReason.textContent = "连接尚未就绪，等待进入推流态。";
+          if (sourceKind === "phone") {
+            hudState.textContent = d.state_label || "重连中";
+            hudState.className = "lab-hud-chip lab-hud-chip--warn";
+            bottomStatus.textContent = d.state_label || "连接中";
+            showPhoneStandby("reconnecting");
+          }
         }
-        paramsBox.innerHTML = params.map(function (param) {
-          var key = PVL.escapeHtml(param.key);
-          return '<div class="field" data-param="' + key + '">' +
-            '<div class="slider-row">' +
-              '<label class="field-label" for="lab-param-' + key + '">' +
-                PVL.escapeHtml(param.label) + "</label>" +
-              '<output class="field-value" id="lab-out-' + key + '" ' +
-                'for="lab-param-' + key + '">' + PVL.escapeHtml(String(param.value)) +
-              "</output>" +
-              '<input class="slider" type="range" id="lab-param-' + key + '" min="' +
-                PVL.escapeHtml(String(param.min)) + '" max="' +
-                PVL.escapeHtml(String(param.max)) + '" step="1" value="' +
-                PVL.escapeHtml(String(param.value)) + '">' +
-            "</div>" +
-          "</div>";
-        }).join("");
+        renderDiag(d);
       }
 
+      // ---- 视觉模式与参数 ----
       function renderVisionState(state) {
-        renderModes(state);
-        renderParams(state);
-        modeHint.querySelector("p").textContent = state.hint || "";
+        currentVision = state || currentVision;
+        var modes = currentVision.modes || [];
+        if (modes.length) {
+          modeSegment.innerHTML = modes.map(function (m, idx) {
+            var active = m.id === currentVision.mode;
+            var shortLabel = m.label.replace(" 边缘", "").replace(" 颜色", "");
+            return '<button type="button" class="' + (active ? "is-active" : "") + '" ' +
+              'data-mode="' + esc(m.id) + '" aria-pressed="' + String(active) + '" title="' + esc(m.label) + " (按键 " + (idx + 1) + ')">' +
+              '<span class="rp-seg-key">' + (idx + 1) + "</span>" + esc(shortLabel) + "</button>";
+          }).join("");
+        }
+
+        var label = currentVision.mode_label || currentVision.mode || "原始";
+        modeBadge.textContent = label;
+        modeBadge.className = "badge " + (currentVision.mode === "original" ? "badge-neutral" : "badge-info");
+        hudMode.textContent = label;
+        modeHint.textContent = currentVision.hint || "";
+        contourLegend.hidden = currentVision.mode !== "contour";
+
+        var params = currentVision.params || [];
+        resetParamsBtn.disabled = !params.length;
+        if (!params.length) {
+          paramsBox.innerHTML = '<p class="field-hint">当前模式无额外阈值参数；切至 Canny / HSV / 轮廓将展示对应实时调节滑块。</p>';
+        } else {
+          params.forEach(function (p) { localParams[p.key] = p.value; });
+          paramsBox.innerHTML = params.map(function (param) {
+            var key = esc(param.key);
+            return '<div class="field" data-param="' + key + '">' +
+              '<div class="slider-row">' +
+                '<label class="field-label" for="lab-param-' + key + '">' + esc(param.label) + "</label>" +
+                '<output class="field-value" id="lab-out-' + key + '" for="lab-param-' + key + '">' + esc(String(param.value)) + "</output>" +
+                '<input class="slider" type="range" id="lab-param-' + key + '" min="' + esc(String(param.min)) +
+                  '" max="' + esc(String(param.max)) + '" step="1" value="' + esc(String(param.value)) + '">' +
+              "</div>" +
+            "</div>";
+          }).join("");
+        }
+
+        if (sourceKind === "sample") renderSampleCanvas();
       }
 
       async function loadVisionState() {
         try {
           renderVisionState(await PVL.api("/api/vision/state"));
         } catch (error) {
-          // 模式列表拉不到不影响看画面：保持现有按钮，说明真实原因。
-          modeSegment.innerHTML =
-            '<p class="field-hint">视觉模式列表加载失败：' +
-            PVL.escapeHtml(PVL.describeError(error).message) + "</p>";
+          modeHint.textContent = "加载视觉模式失败：" + PVL.describeError(error).message;
         }
       }
 
       async function selectMode(modeId) {
-        var buttons = modeSegment.querySelectorAll("[data-mode]");
-        buttons.forEach(function (button) {
-          var active = button.getAttribute("data-mode") === modeId;
-          button.classList.toggle("is-active", active);
-          button.setAttribute("aria-pressed", active ? "true" : "false");
-        });
         try {
-          var state = await PVL.api("/api/vision/mode", {
-            method: "POST", body: { mode: modeId },
-          });
-          renderVisionState(state);
-          PVL.toast("已切换到" + (state.mode_label || modeId) + "模式", "success");
+          var st = await PVL.api("/api/vision/mode", { method: "POST", body: { mode: modeId } });
+          renderVisionState(st);
+          logLine("info", "vision", "切换视觉模式 → " + (st.mode_label || modeId));
         } catch (error) {
-          var info = PVL.describeError(error);
-          PVL.toast("切换模式失败：" + info.message, "danger");
-          loadVisionState();   // 回滚到后端真实状态，不留下假装成功的界面
+          PVL.toast("切换模式失败：" + PVL.describeError(error).message, "danger");
+          loadVisionState();
         }
       }
 
       function queueParams(key, value) {
+        localParams[key] = value;
         pendingParams[key] = value;
-        var output = root.querySelector("#lab-out-" + key);
-        if (output) output.textContent = String(value);
+        var out = root.querySelector("#lab-out-" + key);
+        if (out) out.textContent = String(value);
+        if (sourceKind === "sample") renderSampleCanvas();
         if (paramDebounce) clearTimeout(paramDebounce);
         paramDebounce = setTimeout(flushParams, PARAM_DEBOUNCE_MS);
       }
@@ -483,50 +1053,84 @@
         if (destroyed) return;
         var body = pendingParams;
         pendingParams = {};
-        var keys = Object.keys(body);
-        if (!keys.length) return;
+        if (!Object.keys(body).length) return;
         try {
-          var state = await PVL.api("/api/vision/params", {
-            method: "POST", body: { params: body },
+          var st = await PVL.api("/api/vision/params", { method: "POST", body: { params: body } });
+          (st.params || []).forEach(function (p) {
+            localParams[p.key] = p.value;
+            var input = root.querySelector("#lab-param-" + p.key);
+            if (input && document.activeElement !== input) input.value = String(p.value);
+            var out = root.querySelector("#lab-out-" + p.key);
+            if (out) out.textContent = String(p.value);
           });
-          // 只回填数值，不重建滑块（重建会打断拖动）。
-          (state.params || []).forEach(function (param) {
-            var input = root.querySelector("#lab-param-" + param.key);
-            if (input && document.activeElement !== input) {
-              input.value = String(param.value);
-            }
-            var output = root.querySelector("#lab-out-" + param.key);
-            if (output) output.textContent = String(param.value);
-          });
+          logLine("info", "vision", "参数更新 " + JSON.stringify(body));
         } catch (error) {
-          PVL.toast("参数没有生效：" + PVL.describeError(error).message, "danger");
+          PVL.toast("参数提交失败：" + PVL.describeError(error).message, "danger");
         }
       }
 
-      // ---- 画面轮询 ----
-      function refreshFrame() {
-        if (destroyed || !lastStatus || !lastStatus.connected) return;
+      resetParamsBtn.addEventListener("click", async function () {
+        var params = currentVision.params || [];
+        if (!params.length) return;
+        var patch = {};
+        params.forEach(function (p) {
+          if (DEFAULT_VISION_PARAMS[p.key] !== undefined) {
+            patch[p.key] = DEFAULT_VISION_PARAMS[p.key];
+            localParams[p.key] = DEFAULT_VISION_PARAMS[p.key];
+          }
+        });
+        try {
+          var st = await PVL.api("/api/vision/params", { method: "POST", body: { params: patch } });
+          renderVisionState(st);
+          logLine("info", "vision", "已恢复当前模式默认参数");
+          PVL.toast("已恢复默认参数", "info");
+        } catch (error) {
+          PVL.toast("重置失败：" + PVL.describeError(error).message, "danger");
+        }
+      });
+
+      // ---- 串行帧拉取（杜绝并发视频请求堆积） ----
+      function stopFrameLoop() {
+        if (frameTimer) {
+          clearTimeout(frameTimer);
+          frameTimer = null;
+        }
+      }
+
+      function scheduleNextFrame() {
+        if (destroyed || paused || sourceKind !== "phone" || !lastStatus || !lastStatus.connected) return;
+        if (frameInFlight || frameTimer) return;
+        frameTimer = setTimeout(function () {
+          frameTimer = null;
+          pullSingleFrame();
+        }, FRAME_INTERVAL_MS);
+      }
+
+      function pullSingleFrame() {
+        if (destroyed || paused || sourceKind !== "phone" || !lastStatus || !lastStatus.connected || frameInFlight) return;
+        frameInFlight = true;
         var seq = ++frameRequestSeq;
-        // 时间戳参数防缓存：同一 URL 浏览器不会重新请求。
         var url = "/api/vision/frame?quality=" + FRAME_QUALITY + "&t=" + Date.now();
 
         frameImg.onload = function () {
-          if (destroyed || seq !== frameRequestSeq) return;   // 过期响应，丢弃
+          frameInFlight = false;
+          if (destroyed || seq !== frameRequestSeq || sourceKind !== "phone") return;
           lastGoodUrl = url;
           everHadFrame = true;
-          showStage();
+          showLiveStage();
           notifyDisplayed();
+          scheduleNextFrame();
         };
         frameImg.onerror = function () {
+          frameInFlight = false;
           if (destroyed || seq !== frameRequestSeq) return;
-          // 取帧失败：回到最近一次成功加载的帧，交给状态轮询说明真实原因。
-          // 绝不把 <img> 留在坏 src 上（那会显示裂图）。
           if (lastGoodUrl && frameImg.getAttribute("src") !== lastGoodUrl) {
             frameImg.src = lastGoodUrl;
           } else if (!lastGoodUrl) {
             frameImg.removeAttribute("src");
           }
           frameImg.hidden = !lastGoodUrl;
+          scheduleNextFrame();
         };
         frameImg.src = url;
       }
@@ -535,166 +1139,63 @@
         var now = Date.now();
         if (now - lastDisplayedAt < DISPLAYED_THROTTLE_MS) return;
         lastDisplayedAt = now;
-        // 节流到每秒 1 次；失败只影响显示帧率统计，不影响画面。
-        PVL.api("/api/vision/displayed", { method: "POST", body: {} })
-          .catch(function () { /* 显示帧率统计失败不影响画面 */ });
+        PVL.api("/api/vision/displayed", { method: "POST", body: {} }).catch(function () {});
       }
 
-      // ---- 连接状态轮询 ----
       async function pollStatus() {
-        if (destroyed) return;
-        var status;
+        if (destroyed || statusInFlight) return;
+        statusInFlight = true;
         try {
-          status = await PVL.api("/api/device/status");
-        } catch (error) {
-          // 本地服务本身不可达：不假装连接，也不假装断开，直接说明。
-          if (!destroyed) showConnectError("network_error", "无法读取设备状态");
-          return;
-        }
-        if (destroyed) return;
-        lastStatus = status;
-        renderStatus(status);
-        try {
-          renderMetrics(await PVL.api("/api/vision/metrics"), status);
-        } catch (error) {
-          renderMetrics(null, status);
-        }
-      }
-
-      function renderStatus(status) {
-        var connected = !!status.connected;
-        connectBtn.textContent = connected ? "重新连接" : "连接";
-        disconnectBtn.disabled = !connected;
-        reconnectBtn.disabled = !connected;
-
-        if (!connected) {
-          setPill("neutral", "未连接", "填写手机 IP 后点“连接”");
-          markSteps("idle");
-          showEmpty("not_connected");
-          tagState.textContent = "未连接";
-          snapshotBtn.disabled = true;
-          snapshotReason.textContent = "未连接手机：没有画面可截图。";
-          return;
-        }
-
-        if (status.state === "Streaming") {
-          setPill("live", "已连接 · " + (status.device || "手机"), "手机正在推流");
-          markSteps("connected");
-          tagState.textContent = status.frame_stale ? "画面已中断" : "推流中";
-          if (status.frame_stale) {
-            showEmpty("interrupted");
-          } else if (!everHadFrame) {
-            showEmpty("never_streamed");
-          } else {
-            showStage();
-          }
-          snapshotBtn.disabled = status.frame_stale;
-          snapshotReason.textContent = status.frame_stale
-            ? "当前没有新画面：请确认手机仍在推流，再截图。"
-            : "截图保存的是原始画面（不叠加当前视觉模式）。";
-          return;
-        }
-        if (status.state === "Reconnecting") {
-          setPill("warning", "重连中 · " + (status.host || ""), "服务正在自动重连");
-          markSteps("error");
-          tagState.textContent = "重连中";
-          showEmpty("reconnecting");
-          snapshotBtn.disabled = true;
-          snapshotReason.textContent = "正在重连：重连成功前不能保证取到画面。";
-          return;
-        }
-        if (status.state === "Error") {
-          setPill("danger", "连接错误", "连接出错，请重新连接");
-          markSteps("error");
-          tagState.textContent = "连接错误";
-          showEmpty("interrupted");
-          snapshotBtn.disabled = true;
-          snapshotReason.textContent =
-            "连接出错：" + (status.last_error || "请重新连接") + "。";
-          return;
-        }
-        // Connecting / Stopped 等中间态
-        setPill("warning", status.state_label || status.state, "连接中");
-        markSteps("error");
-        tagState.textContent = status.state_label || status.state;
-        showEmpty("reconnecting");
-        snapshotBtn.disabled = true;
-        snapshotReason.textContent = "连接尚未就绪：请等待状态变为“已连接 · 正在推流”。";
-      }
-
-      // ---- 事件 ----
-      connectBtn.addEventListener("click", async function () {
-        var host = hostInput.value.trim();
-        var port = parseInt(portInput.value.trim() || "8080", 10);
-        if (!host) {
-          showConnectError("bad_request", "请填写手机 IP 地址");
-          hostInput.focus();
-          return;
-        }
-        if (!(port >= 1 && port <= 65535)) {
-          showConnectError("bad_request", "端口必须在 1-65535 之间");
-          portInput.focus();
-          return;
-        }
-        clearConnectError();
-        connectBtn.disabled = true;
-        connectBtn.textContent = "连接中…";
-        setPill("warning", "连接中", "正在请求手机 /ping");
-        try {
-          var status = await PVL.api("/api/device/connect", {
-            method: "POST", body: { host: host, port: port },
-          });
-          PVL.store.lastPhoneAddress = host + ":" + port;
-          PVL.saveStore();
-          PVL.toast("已连接 " + host + ":" + port, "success");
-          PVL.refreshGlobalStatus();
-          lastStatus = status;
-          renderStatus(status);
-          loadVisionState();
-        } catch (error) {
-          var info = PVL.describeError(error);
-          showConnectError(info.code, info.message);
-          setPill("neutral", "未连接", "填写手机 IP 后点“连接”");
-          markSteps("idle");
-          showEmpty("not_connected");
-          PVL.toast("连接失败：" + info.message, "danger");
-        } finally {
-          if (!destroyed) {
-            connectBtn.disabled = false;
-            connectBtn.textContent = "连接";
-          }
-        }
-      });
-
-      disconnectBtn.addEventListener("click", async function () {
-        try {
-          await PVL.api("/api/device/disconnect", { method: "POST", body: {} });
-          PVL.toast("已断开手机", "info");
-          PVL.refreshGlobalStatus();
-          lastStatus = { connected: false, state: "disconnected", state_label: "未连接" };
+          lastStatus = await PVL.api("/api/device/status");
+          if (destroyed) return;
           renderStatus(lastStatus);
+          if (lastStatus && lastStatus.connected && sourceKind === "phone") {
+            try {
+              renderMetrics(await PVL.api("/api/vision/metrics"), lastStatus);
+            } catch (error) {
+              renderMetrics(null, lastStatus);
+            }
+          }
         } catch (error) {
-          PVL.toast("断开失败：" + PVL.describeError(error).message, "danger");
+          // 忽略偶发读取抖动，不覆盖错误提示
+        } finally {
+          statusInFlight = false;
         }
-      });
+      }
 
-      reconnectBtn.addEventListener("click", async function () {
-        reconnectBtn.disabled = true;
-        try {
-          var status = await PVL.api("/api/device/reconnect", { method: "POST", body: {} });
-          PVL.toast("已请求重新连接", "info");
-          lastStatus = status;
-          renderStatus(status);
-        } catch (error) {
-          PVL.toast("重新连接失败：" + PVL.describeError(error).message, "danger");
-          reconnectBtn.disabled = !(lastStatus && lastStatus.connected);
-        }
-      });
+      function loadWorkspaceResources() {
+        PVL.api("/api/datasets/current").then(function (cur) {
+          if (destroyed) return;
+          var cnt = (cur.classes || []).length;
+          resDataset.innerHTML =
+            '<div class="wb-kv__row"><span class="wb-kv__k">当前打开</span><span class="wb-kv__v">' + esc(cur.name) + "</span></div>" +
+            '<div class="wb-kv__row"><span class="wb-kv__k">类别 / 样本</span><span class="wb-kv__v">' + cnt + " 类 · " + (cur.total_samples || 0) + " 张</span></div>";
+          gotoReason.textContent = cnt
+            ? ("点击采集将进入数据集 " + cur.name + "（" + cnt + " 类）。")
+            : ("数据集 " + cur.name + " 尚无类别，请先添加至少 2 个类别。");
+        }).catch(function () {
+          if (destroyed) return;
+          resDataset.innerHTML = '<div class="wb-kv__row"><span class="wb-kv__k">当前打开</span><span class="wb-kv__v" style="color:var(--text-secondary)">未打开</span></div>';
+          gotoReason.textContent = "尚未打开数据集：前往数据集工作区创建后即可开始采集。";
+        });
+
+        PVL.api("/api/train/last-run").then(function (lr) {
+          if (destroyed) return;
+          var hasPkg = Boolean(lr && lr.export_state === "done" && lr.export_result && lr.export_result.package_path);
+          resModel.innerHTML =
+            '<div class="wb-kv__row"><span class="wb-kv__k">分类模型包</span><span class="wb-kv__v">' +
+              (hasPkg ? '<span style="color:var(--status-green)">已导出 TFLite</span>' : '<span style="color:var(--text-secondary)">尚未导出</span>') + "</span></div>" +
+            '<div class="wb-kv__row"><span class="wb-kv__k">目标检测</span><span class="wb-kv__v" style="color:var(--text-secondary)">未接入</span></div>';
+        }).catch(function () {
+          if (destroyed) return;
+          resModel.innerHTML = '<div class="wb-kv__row"><span class="wb-kv__k">状态</span><span class="wb-kv__v">—</span></div>';
+        });
+      }
 
       modeSegment.addEventListener("click", function (event) {
-        var button = event.target.closest("[data-mode]");
-        if (!button) return;
-        selectMode(button.getAttribute("data-mode"));
+        var btn = event.target.closest("[data-mode]");
+        if (!btn) return;
+        selectMode(btn.getAttribute("data-mode"));
       });
 
       paramsBox.addEventListener("input", function (event) {
@@ -705,62 +1206,148 @@
         queueParams(field.getAttribute("data-param"), parseInt(input.value, 10));
       });
 
+      connectBtn.addEventListener("click", async function () {
+        var host = hostInput.value.trim();
+        var port = parseInt(portInput.value.trim() || "8080", 10);
+        connectError.hidden = true;
+        if (!host) {
+          connectError.hidden = false;
+          connectError.textContent = "请填写手机 IP 地址";
+          hostInput.focus();
+          return;
+        }
+        if (!(port >= 1 && port <= 65535)) {
+          connectError.hidden = false;
+          connectError.textContent = "端口必须在 1–65535 之间";
+          portInput.focus();
+          return;
+        }
+        connectBtn.disabled = true;
+        connectBtn.textContent = "握手中…";
+        logLine("info", "device", "正在请求 /ping 握手 " + host + ":" + port + " …");
+        try {
+          lastStatus = await PVL.api("/api/device/connect", { method: "POST", body: { host: host, port: port } });
+          if (PVL.rememberPhoneAddress) PVL.rememberPhoneAddress(host + ":" + port);
+          if (sourceKind !== "phone") setSource("phone");
+          logLine("ok", "device", "已建立流会话 " + host + ":" + port + " (" + (lastStatus.device || "Android") + ")");
+          PVL.toast("已连接 " + host + ":" + port, "success");
+          PVL.refreshGlobalStatus();
+          renderStatus(lastStatus);
+          loadVisionState();
+        } catch (error) {
+          var info = PVL.describeError(error);
+          connectError.hidden = false;
+          connectError.textContent = info.message;
+          logLine("error", "device", "连接失败: " + info.message);
+          PVL.toast("连接失败：" + info.message, "danger");
+        } finally {
+          if (!destroyed) {
+            connectBtn.disabled = false;
+            connectBtn.textContent = lastStatus && lastStatus.connected ? "重新连接" : "连接";
+          }
+        }
+      });
+
+      disconnectBtn.addEventListener("click", async function () {
+        try {
+          await PVL.api("/api/device/disconnect", { method: "POST", body: {} });
+          lastStatus = { connected: false, state: "disconnected", state_label: "未连接" };
+          resetDisconnectedMedia();
+          logLine("info", "device", "已断开手机推流会话，已清零过期遥测");
+          PVL.toast("已断开手机", "info");
+          PVL.refreshGlobalStatus();
+          renderStatus(lastStatus);
+          renderMetrics(null, lastStatus);
+        } catch (error) {
+          PVL.toast("断开失败：" + PVL.describeError(error).message, "danger");
+        }
+      });
+
+      reconnectBtn.addEventListener("click", async function () {
+        reconnectBtn.disabled = true;
+        logLine("info", "device", "已发起重新连接请求…");
+        try {
+          lastStatus = await PVL.api("/api/device/reconnect", { method: "POST", body: {} });
+          PVL.toast("已请求重新连接", "info");
+          renderStatus(lastStatus);
+        } catch (error) {
+          logLine("error", "device", "重连失败: " + PVL.describeError(error).message);
+          PVL.toast("重连失败：" + PVL.describeError(error).message, "danger");
+          reconnectBtn.disabled = !(lastStatus && lastStatus.connected);
+        }
+      });
+
       snapshotBtn.addEventListener("click", function () {
-        // 截图走独立高质量接口（原始画面，不叠加当前模式）。
         var link = document.createElement("a");
         link.href = "/api/vision/snapshot?t=" + Date.now();
-        link.download = "phonevision-snapshot-" +
-          new Date().toISOString().replace(/[:.]/g, "-") + ".jpg";
+        link.download = "rephone-snapshot-" + new Date().toISOString().replace(/[:.]/g, "-") + ".jpg";
         document.body.appendChild(link);
         link.click();
         link.remove();
-        PVL.toast("已请求保存截图（原始画面，未叠加视觉模式）", "success");
+        logLine("ok", "vision", "已导出原始分辨率截图");
+        PVL.toast("已保存原始画面截图", "success");
       });
 
-      // ---- 数据集就绪提示（"去采集数据"的前置说明） ----
-      async function checkDatasetReady() {
-        try {
-          var current = await PVL.api("/api/datasets/current");
-          var count = (current.classes || []).length;
-          gotoReason.textContent = count
-            ? "将进入数据集 " + current.name + "（" + count + " 个类别），可以直接开始采集。"
-            : "数据集 " + current.name + " 还没有类别：进入后先添加至少 2 个类别。";
-        } catch (error) {
-          var info = PVL.describeError(error);
-          gotoReason.textContent = info.code === "no_dataset"
-            ? "当前还没有打开数据集：进入数据集工作区后需要先创建一个（至少 2 个类别）。"
-            : "读取数据集状态失败：" + info.message;
+      // 实验室安全快捷键（严格避让输入框、IME、命令面板与浏览器修饰键）
+      function onLabKeydown(event) {
+        if (destroyed || event.isComposing || event.keyCode === 229) return;
+        if (PVL.isCommandPaletteOpen && PVL.isCommandPaletteOpen()) return;
+        if (event.ctrlKey || event.metaKey || event.altKey || event.shiftKey) return;
+        if (PVL.isEditableElement && PVL.isEditableElement(event.target)) return;
+        var tag = event.target && event.target.tagName ? event.target.tagName.toLowerCase() : "";
+        if (tag === "input" || tag === "textarea" || tag === "select") return;
+
+        var modes = ["original", "gray", "canny", "hsv", "contour"];
+        if (/^[1-5]$/.test(event.key)) {
+          event.preventDefault();
+          selectMode(modes[parseInt(event.key, 10) - 1]);
+          return;
+        }
+        if (event.key === " ") {
+          event.preventDefault();
+          togglePause();
+          return;
+        }
+        if (event.key.toLowerCase() === "s" && !snapshotBtn.disabled) {
+          event.preventDefault();
+          snapshotBtn.click();
+          return;
+        }
+        if (event.key.toLowerCase() === "r" && !reconnectBtn.disabled) {
+          event.preventDefault();
+          reconnectBtn.click();
         }
       }
+      document.addEventListener("keydown", onLabKeydown);
 
-      // ---- 启动 ----
-      if (PVL.store && PVL.store.lastPhoneAddress) {
-        var parts = String(PVL.store.lastPhoneAddress).split(":");
-        if (parts[0]) hostInput.value = parts[0];
-        if (parts[1]) portInput.value = parts[1];
-      }
-      markSteps("idle");
-      showEmpty("not_connected");
+      // 启动
+      applyDockState();
+      renderLogs();
       renderMetrics(null, null);
+      renderStatus({ connected: false, state: "disconnected" });
       loadVisionState();
-      checkDatasetReady();
+      loadWorkspaceResources();
       pollStatus();
-      timers.status = setInterval(pollStatus, STATUS_INTERVAL_MS);
-      timers.frame = setInterval(refreshFrame, FRAME_INTERVAL_MS);
+      statusTimer = setInterval(pollStatus, STATUS_INTERVAL_MS);
 
-      // ---- 清理：路由离开时停掉所有轮询与防抖 ----
       return function cleanup() {
         destroyed = true;
-        if (timers.frame) { clearInterval(timers.frame); timers.frame = null; }
-        if (timers.status) { clearInterval(timers.status); timers.status = null; }
+        stopFrameLoop();
+        if (activeDragCleanup) { try { activeDragCleanup(); } catch (e) { /* ignore */ } }
+        if (statusTimer) { clearInterval(statusTimer); statusTimer = null; }
         if (paramDebounce) { clearTimeout(paramDebounce); paramDebounce = null; }
+        if (resizeDebounce) { clearTimeout(resizeDebounce); resizeDebounce = null; }
+        if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+          window.removeEventListener("resize", onWindowResize);
+        }
+        document.removeEventListener("keydown", onLabKeydown);
+        document.removeEventListener("pvl:log", onLogUpdate);
+        document.removeEventListener("pvl:log-clear", onLogUpdate);
         frameImg.onload = null;
         frameImg.onerror = null;
         frameImg.removeAttribute("src");
+        frameInFlight = false;
       };
     },
   };
-
-  window.PVL_PAGES = window.PVL_PAGES || {};
-  window.PVL_PAGES.lab = page;
 })();

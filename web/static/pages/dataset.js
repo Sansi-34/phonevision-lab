@@ -1,341 +1,313 @@
 /**
- * PhoneVision Lab Web — 数据集工作区。
+ * RePhone AI — 数据集工作区（Phase 4：Apple Photos × Lightroom × Linear 三栏架构）
  *
- * 职责：
- *   - 数据集列表 / 新建 / 打开（目录与 dataset.json 复用 pvl_dataset，不另建存储）；
- *   - 类别管理（添加 / 重命名 / 删除，删除前二次确认）；
- *   - 样本缩略图网格（按类别筛选、显示批次号、单张删除前二次确认）；
- *   - 采集面板（采集一张 / 连续采集，未连接手机时禁用并说明原因）；
- *   - 数据体检（problems 红 / warnings 黄，逐条列出）；
- *   - 按批次划分训练/验证集，显示 train/val 数量、按类别分布与 split.json 状态。
+ * 布局结构：
+ *   - 上下文工作流衔接条（设备连接 → 视觉实验 → 数据集采集 → 模型训练… + 第 4 课原理参考）
+ *   - 顶工具栏：当前数据集、四步进度胶囊（建集/采集/体检/划分）、手机推流态与进入训练入口
+ *   - 左栏（248px）：本机数据集目录（可折叠新建表单）+ 类别管理 + 采集批次分布筛选
+ *   - 中央画廊（1fr）：清晰的上下文状态栏 + 分类样本缩略图网格 + 密度切换
+ *   - 右侧检查器（308px）：三标签（采集控制 ｜ 体检与划分 ｜ 样本与资产详情）
  *
- * 诚实边界（本页最容易造假的地方）：
- *   - 采集帧来自 DeviceSession 真实手机流；未连接时按钮禁用并写清原因，
- *     不进入假采集态，也不写空图或示例图；
- *   - 连续采集出错立即停止并 toast 真实原因，绝不在失败后继续计数；
- *   - 数据不足的结论直接引用 pvl_split 的 problems/warnings，不自己编阈值；
- *   - 划分结果显示真实 seed 与比例；划分文件不存在就说"未划分"，
- *     不用上一次的结果冒充新划分。
- *
- * 样式约定（web/static/styles.css，不新增任何类）：
- *   外层 .app-split--left（数据集列表 300px | 主区），主区内再套 .app-split--narrow
- *   （类别+样本 | 采集/体检/划分 300px）；<1100px 自动变单列。
- *   缩略图用 .thumb-grid--4 + .thumb-item（角标放删除按钮，底部说明放类别与批次号）；
- *   体检逐条用 .table--stack（td 带 data-label，<640 自动转卡片列表）。
+ * 诚实边界：
+ *   - 仅支持图像分类样本采集与按批次划分，严禁伪造目标检测框标注；
+ *   - 采集帧严格来自 DeviceSession 真实手机流，离线时禁用并明写原因，不写入空图或示例图；
+ *   - 连续采集出错立即停止，绝不虚增计数；
+ *   - 体检与划分结论严格透传 pvl_split 真实结果。
  */
 (function () {
   "use strict";
 
-  // 连续采集默认间隔 500ms（与桌面客户端一致；可调，最小 100ms）。
   var CAPTURE_INTERVAL_DEFAULT = 500;
   var CAPTURE_INTERVAL_MIN = 100;
   var CAPTURE_INTERVAL_MAX = 5000;
-  // 当前数据集状态轮询：连续采集时用来刷新计数与批次数。
   var CURRENT_POLL_MS = 1000;
-  // 设备状态轮询：用来决定采集按钮是否可用。
   var DEVICE_POLL_MS = 3000;
-  // 缩略图一次渲染上限：一次渲染太多 <img> 会把本地服务打满。
-  var SAMPLE_LIMIT = 120;
+  var SAMPLE_LIMIT = 150;
+
+  function ico(name, size) {
+    return (window.PVL && PVL.icon) ? PVL.icon(name, size || 14) : "";
+  }
+
+  function wfBar() {
+    return (window.PVL && PVL.workflowBar) ? PVL.workflowBar("dataset") : "";
+  }
+
+  function logLine(level, src, msg) {
+    if (window.PVL && PVL.log) PVL.log(level, src, msg);
+  }
 
   var page = {
     render: function (root) {
+      var esc = PVL.escapeHtml;
+
       root.innerHTML =
-        '<header class="app-header">' +
-          '<div class="app-header__titles">' +
-            '<span class="app-header__eyebrow">实验台 · 工位 ②</span>' +
-            '<h1 class="app-header__title">数据集工作区</h1>' +
-            '<p class="app-header__desc">建集 → 采集 → 体检 → 划分。' +
-              "每一步都会说清还差什么，不会用示例数据充数。</p>" +
-          "</div>" +
-          '<div class="app-header__status">' +
-            '<span class="pill pill-neutral" id="ds-device-pill">' +
-              '<span class="pill-dot" aria-hidden="true"></span>' +
-              '<span id="ds-device-pill-text">正在检测手机连接…</span>' +
-            "</span>" +
-          "</div>" +
-        "</header>" +
+        '<div class="studio-ide" id="ds-ide">' +
+          wfBar() +
 
-        '<div class="banner banner-info">' +
-          '<div class="banner__content">' +
-            '<span class="banner__title">采集需要手机在线</span>' +
-            '<span class="banner__body">样本来自实验台正在接收的摄像头画面。' +
-            "没有连接手机时采集按钮会保持禁用并说明原因，不会写入空图或示例图。</span>" +
-          "</div>" +
-        "</div>" +
-
-        '<ol class="step-list step-list--horizontal" id="ds-steps">' +
-          '<li class="step-item" id="ds-step-create">' +
-            '<span class="step-item__index" aria-hidden="true">1</span>' +
-            '<span class="step-item__content">' +
-              '<span class="step-item__title">建集</span>' +
-              '<span class="step-item__desc">创建数据集与至少 2 个类别</span>' +
-            "</span>" +
-            '<span class="step-item__meta"><span class="badge badge-neutral" ' +
-              'id="ds-step-create-badge">未开始</span></span>' +
-          "</li>" +
-          '<li class="step-item" id="ds-step-capture">' +
-            '<span class="step-item__index" aria-hidden="true">2</span>' +
-            '<span class="step-item__content">' +
-              '<span class="step-item__title">采集</span>' +
-              '<span class="step-item__desc">每类至少 2 个批次</span>' +
-            "</span>" +
-            '<span class="step-item__meta"><span class="badge badge-neutral" ' +
-              'id="ds-step-capture-badge">未开始</span></span>' +
-          "</li>" +
-          '<li class="step-item" id="ds-step-check">' +
-            '<span class="step-item__index" aria-hidden="true">3</span>' +
-            '<span class="step-item__content">' +
-              '<span class="step-item__title">体检</span>' +
-              '<span class="step-item__desc">类别、样本、批次是否够</span>' +
-            "</span>" +
-            '<span class="step-item__meta"><span class="badge badge-neutral" ' +
-              'id="ds-step-check-badge">未开始</span></span>' +
-          "</li>" +
-          '<li class="step-item" id="ds-step-split">' +
-            '<span class="step-item__index" aria-hidden="true">4</span>' +
-            '<span class="step-item__content">' +
-              '<span class="step-item__title">划分</span>' +
-              '<span class="step-item__desc">按批次切训练/验证集</span>' +
-            "</span>" +
-            '<span class="step-item__meta"><span class="badge badge-neutral" ' +
-              'id="ds-step-split-badge">未开始</span></span>' +
-          "</li>" +
-        "</ol>" +
-
-        '<div class="app-split app-split--left">' +
-
-          // ---- 左栏 300px：数据集列表 + 新建 ---- //
-          '<section class="card" aria-labelledby="ds-list-title">' +
-            '<div class="card-header">' +
-              '<h2 class="card-title" id="ds-list-title">数据集</h2>' +
-              '<span class="badge badge-neutral" id="ds-count-badge">0 个</span>' +
-            "</div>" +
-            '<div class="card-body">' +
-              '<ul class="stack stack--sm" id="ds-list" style="list-style:none"></ul>' +
-              '<div class="empty-state" id="ds-list-empty" hidden>' +
-                "<h3>还没有数据集</h3>" +
-                "<p>用下面的表单创建第一个。数据集保存在本机，不上传。</p>" +
+          // ---- 顶部工具栏 ---- //
+          '<div class="studio-toolbar">' +
+            '<div class="studio-toolbar__group">' +
+              '<span class="studio-toolbar__title" id="ds-toolbar-name">未打开数据集</span>' +
+              '<span class="studio-toolbar__meta" id="ds-toolbar-meta">—</span>' +
+              '<div class="ds-step-strip" aria-label="数据集准备状态">' +
+                '<span class="ds-step-chip" id="ds-chip-create">1 建集</span>' +
+                '<span class="ds-step-chip" id="ds-chip-capture">2 采集</span>' +
+                '<span class="ds-step-chip" id="ds-chip-check">3 体检</span>' +
+                '<span class="ds-step-chip" id="ds-chip-split">4 划分</span>' +
               "</div>" +
-              '<hr class="divider">' +
-              '<form class="stack" id="ds-create-form" novalidate>' +
-                '<p class="field-label">新建数据集</p>' +
-                '<div class="field">' +
-                  '<label class="field-label" for="ds-new-name">名称</label>' +
-                  '<input class="field-input" id="ds-new-name" type="text" ' +
-                    'autocomplete="off" spellcheck="false" placeholder="my-objects">' +
-                  '<p class="field-hint">名称会规范成目录名：只能用字母、数字、' +
-                    "<code>_</code>、<code>-</code>、<code>.</code>，最长 64 字符。</p>" +
-                "</div>" +
-                '<div class="field">' +
-                  '<label class="field-label" for="ds-new-classes">初始类别</label>' +
-                  '<input class="field-input" id="ds-new-classes" type="text" ' +
-                    'autocomplete="off" spellcheck="false" placeholder="apple, banana">' +
-                  '<p class="field-hint">用逗号分隔。训练至少需要 2 个类别，建议一次建好。</p>' +
-                "</div>" +
-                '<button class="btn btn-primary" type="submit" id="ds-create-btn">创建并打开</button>' +
-                '<p class="field-error" id="ds-create-error" hidden></p>' +
-              "</form>" +
             "</div>" +
-          "</section>" +
+            '<div class="studio-toolbar__group">' +
+              '<span class="pill pill-neutral" id="ds-device-pill">' +
+                '<span class="pill-dot" aria-hidden="true"></span>' +
+                '<span id="ds-device-pill-text">检测手机连接…</span>' +
+              "</span>" +
+              '<a class="btn btn-secondary btn-xs is-disabled" href="#/train" id="ds-goto-train" aria-disabled="true">' +
+                "进入模型训练 " + ico("arrowRight", 12) + "</a>" +
+            "</div>" +
+          "</div>" +
 
-          // ---- 主区 ---- //
-          '<div class="app-split__main">' +
-            '<div class="app-split app-split--narrow">' +
+          // ---- 三栏主体 ---- //
+          '<div class="studio-split">' +
 
-              // ---- 类别 + 样本 ---- //
-              '<div class="app-split__main">' +
+            // === 左栏：资源列表（数据集 + 类别 + 批次） === //
+            '<aside class="studio-pane studio-pane--left" aria-label="数据集与类别资源">' +
+              '<div class="studio-pane__head">' +
+                '<span>数据集目录 <span class="mono" id="ds-count-badge">0</span></span>' +
+                '<button class="btn btn-ghost btn-xs" type="button" id="ds-toggle-create">' + ico("plus", 12) + " 新建</button>" +
+              "</div>" +
+              '<div class="studio-pane__body">' +
 
-                '<section class="card" aria-labelledby="ds-classes-title">' +
-                  '<div class="card-header">' +
-                    '<h2 class="card-title" id="ds-classes-title">类别</h2>' +
-                    '<span class="badge badge-neutral" id="ds-current-name">未打开数据集</span>' +
+                // 折叠新建抽屉
+                '<form class="ds-create-drawer" id="ds-create-form" hidden novalidate>' +
+                  '<div class="field">' +
+                    '<label class="field-label" for="ds-new-name">数据集名称</label>' +
+                    '<input class="field-input" id="ds-new-name" type="text" autocomplete="off" spellcheck="false" placeholder="my-objects">' +
+                    '<p class="field-hint">字母/数字/<code>_</code>/<code>-</code>/<code>.</code>，存本机不上传。</p>' +
                   "</div>" +
-                  '<div class="card-body">' +
-                    '<div class="empty-state" id="ds-no-dataset">' +
-                      "<h3>还没有打开数据集</h3>" +
-                      "<p>先在左边创建或打开一个数据集，才能管理类别、采集样本和执行划分。</p>" +
-                    "</div>" +
-                    '<div class="stack" id="ds-classes" hidden>' +
-                      '<ul class="stack stack--sm" id="ds-class-list" style="list-style:none"></ul>' +
-                      '<div class="actions">' +
-                        '<div class="field grow">' +
-                          '<label class="field-label" for="ds-add-class">新增类别</label>' +
-                          '<input class="field-input" id="ds-add-class" type="text" ' +
-                            'autocomplete="off" spellcheck="false" placeholder="orange">' +
-                        "</div>" +
-                        '<button class="btn btn-secondary" type="button" id="ds-add-class-btn">' +
-                          "添加类别</button>" +
-                      "</div>" +
-                    "</div>" +
+                  '<div class="field">' +
+                    '<label class="field-label" for="ds-new-classes">初始类别（逗号分隔）</label>' +
+                    '<input class="field-input" id="ds-new-classes" type="text" autocomplete="off" spellcheck="false" placeholder="apple, banana">' +
                   "</div>" +
-                "</section>" +
+                  '<p class="field-error" id="ds-create-error" hidden></p>' +
+                  '<div class="actions">' +
+                    '<button class="btn btn-primary btn-xs grow" type="submit" id="ds-create-btn">创建并打开</button>' +
+                    '<button class="btn btn-ghost btn-xs" type="button" id="ds-cancel-create">取消</button>' +
+                  "</div>" +
+                "</form>" +
 
-                '<section class="card" aria-labelledby="ds-samples-title">' +
-                  '<div class="card-header">' +
-                    '<h2 class="card-title" id="ds-samples-title">样本</h2>' +
-                    '<div class="field" style="min-width:180px">' +
-                      '<label class="field-label" for="ds-sample-filter">按类别筛选</label>' +
-                      '<select class="field-select" id="ds-sample-filter">' +
-                        '<option value="">全部类别</option>' +
-                      "</select>" +
+                // 数据集切换列表
+                '<div class="studio-section">' +
+                  '<div class="ds-resource-list" id="ds-list" role="listbox" aria-label="本机数据集列表"></div>' +
+                  '<p class="field-hint" id="ds-list-empty" hidden>本机尚无数据集，点击右上角“新建”创建第一个。</p>' +
+                "</div>" +
+
+                // 类别管理
+                '<div class="studio-section" id="ds-classes-sec">' +
+                  '<div class="studio-section__head">' +
+                    "<span>类别管理</span>" +
+                    '<span class="mono" id="ds-classes-count">0 类</span>' +
+                  "</div>" +
+                  '<div id="ds-no-dataset-hint" class="field-hint">请先打开或创建一个数据集。</div>' +
+                  '<div id="ds-classes-wrap" hidden>' +
+                    '<div class="ds-resource-list" id="ds-class-list"></div>' +
+                    '<div style="display:flex;align-items:center;gap:6px;margin-top:8px">' +
+                      '<input class="field-input" id="ds-add-class" type="text" autocomplete="off" spellcheck="false" placeholder="新增类别名…" aria-label="新增类别" style="flex:1;min-width:0;height:28px;font-size:12px">' +
+                      '<button class="btn btn-secondary btn-xs" type="button" id="ds-add-class-btn" style="flex:none">添加</button>' +
                     "</div>" +
                   "</div>" +
-                  '<div class="card-body">' +
-                    '<p class="field-hint">每张缩略图底部显示类别与采集批次号；' +
-                      "删除按钮在右上角，删除前会二次确认。</p>" +
-                    '<div class="thumb-grid thumb-grid--4" id="ds-thumbs"></div>' +
-                    '<div class="empty-state" id="ds-thumbs-empty" hidden>' +
-                      "<h3 id=\"ds-thumbs-empty-title\">这个类别还没有图片</h3>" +
-                      '<p id="ds-thumbs-empty-desc">选好类别后点“采集一张”，先拍 20–30 张。</p>' +
-                    "</div>" +
+                "</div>" +
+
+                // 采集批次筛选
+                '<div class="studio-section" id="ds-batches-sec">' +
+                  '<div class="studio-section__head">' +
+                    "<span>采集批次</span>" +
+                    '<span class="mono" id="ds-batches-count">0 批</span>' +
                   "</div>" +
-                "</section>" +
+                  '<div class="ds-batch-pills" id="ds-batch-pills">' +
+                    '<span class="field-hint">打开数据集后展示真实批次分布。</span>' +
+                  "</div>" +
+                "</div>" +
 
               "</div>" +
+            "</aside>" +
 
-              // ---- 右栏：采集 / 体检 / 划分 ---- //
-              '<div class="app-split__aside">' +
+            // === 中央：图像画廊（Lightroom / Apple Photos） === //
+            '<section class="studio-pane studio-pane--center" aria-label="样本图像画廊">' +
+              '<div class="ds-gallery-bar">' +
+                '<div class="studio-toolbar__group">' +
+                  '<span id="ds-gallery-context" style="color:var(--text-primary);font-weight:550">尚未打开数据集</span>' +
+                  '<span class="badge badge-neutral" title="本平台为图像分类工作流，不提供目标检测框标注">图像分类</span>' +
+                "</div>" +
+                '<div class="studio-toolbar__group">' +
+                  '<select class="field-select" id="ds-sample-filter" aria-label="按类别筛选" style="height:26px;font-size:12px;width:auto;min-width:128px">' +
+                    '<option value="">全部类别</option>' +
+                  "</select>" +
+                  '<div class="rp-segmented" role="group" aria-label="画廊视图密度">' +
+                    '<button type="button" id="ds-density-normal" class="is-active" aria-pressed="true">标准</button>' +
+                    '<button type="button" id="ds-density-compact" aria-pressed="false">紧凑</button>' +
+                  "</div>" +
+                "</div>" +
+              "</div>" +
 
-                '<section class="card" aria-labelledby="ds-capture-title">' +
-                  '<div class="card-header">' +
-                    '<h2 class="card-title" id="ds-capture-title">采集</h2>' +
-                    '<span class="pill pill-neutral" id="ds-capture-pill">' +
-                      '<span class="pill-dot" aria-hidden="true"></span>' +
-                      '<span id="ds-capture-pill-text">未采集</span>' +
-                    "</span>" +
-                  "</div>" +
-                  '<div class="card-body">' +
-                    '<div class="field">' +
-                      '<label class="field-label" for="ds-capture-class">采集类别</label>' +
-                      '<select class="field-select" id="ds-capture-class"></select>' +
-                      '<p class="field-hint" id="ds-capture-target">正在存入：未选择数据集</p>' +
-                    "</div>" +
-                    '<div class="field">' +
-                      '<label class="field-label" for="ds-interval">连续采集间隔（毫秒）</label>' +
-                      '<input class="field-input" id="ds-interval" type="number" ' +
-                        'min="' + CAPTURE_INTERVAL_MIN + '" max="' + CAPTURE_INTERVAL_MAX +
-                        '" step="50" value="' + CAPTURE_INTERVAL_DEFAULT + '">' +
-                      '<p class="field-hint">间隔越小采得越快，但相邻帧越相似。' +
-                        "建议 500ms 左右，并分多批拍摄。</p>" +
-                    "</div>" +
-                    '<div class="actions">' +
-                      '<button class="btn btn-secondary" type="button" id="ds-capture-one" disabled>' +
-                        "采集一张</button>" +
-                      '<button class="btn btn-primary" type="button" id="ds-capture-start" disabled>' +
-                        "开始连续采集</button>" +
-                      '<button class="btn btn-danger" type="button" id="ds-capture-stop" disabled hidden>' +
-                        "停止采集</button>" +
-                      '<span class="btn-reason" id="ds-capture-reason">' +
-                        "正在检测采集条件…</span>" +
-                    "</div>" +
-                    '<dl class="kv-list kv-list--rows">' +
-                      "<dt>本批次已采</dt><dd id=\"ds-captured-count\">—</dd>" +
-                      "<dt>当前批次号</dt><dd id=\"ds-batch-id\">—</dd>" +
-                      "<dt>数据集总样本</dt><dd id=\"ds-total-samples\">—</dd>" +
-                    "</dl>" +
-                    '<p class="field-hint">一次“开始连续采集 → 停止”记为一个批次；' +
-                      "划分验证集时同一批次绝不拆开。</p>" +
-                  "</div>" +
-                "</section>" +
+              '<div class="ds-gallery-scroll">' +
+                '<div class="ds-photo-grid" id="ds-thumbs"></div>' +
+                '<div class="empty-state" id="ds-thumbs-empty" hidden style="margin-top:28px">' +
+                  '<h3 id="ds-thumbs-empty-title">还没有打开数据集</h3>' +
+                  '<p id="ds-thumbs-empty-desc">在左侧选择本机数据集，或点击“新建”创建分类数据集。每张样本均归属明确的类别与采集批次。</p>' +
+                "</div>" +
+              "</div>" +
+            "</section>" +
 
-                '<section class="card" aria-labelledby="ds-check-title">' +
-                  '<div class="card-header">' +
-                    '<h2 class="card-title" id="ds-check-title">数据体检</h2>' +
-                    '<button class="btn btn-ghost btn-sm" type="button" id="ds-check-refresh">' +
-                      "重新体检</button>" +
-                  "</div>" +
-                  '<div class="card-body">' +
-                    '<div id="ds-check-result"></div>' +
-                    '<div class="banner banner-info">' +
-                      '<div class="banner__content">' +
-                        '<span class="banner__title">为什么要多批次</span>' +
-                        '<span class="banner__body">训练/验证集按“批次”划分，' +
-                          "同一批次的相邻近似帧绝不拆开。每类至少 2 个采集批次才能划分验证集，" +
-                          "否则验证集和训练集来自同一段连续画面，准确率会虚高。" +
-                          "做法：拍一会儿、停一下、换个角度再拍。</span>" +
-                      "</div>" +
-                    "</div>" +
-                    '<p class="field-hint">体检结论来自同一套划分实现（pvl_split），' +
-                      "与桌面客户端一致。</p>" +
-                  "</div>" +
-                "</section>" +
+            // === 右栏：属性与作业检查器（采集 ｜ 体检与划分 ｜ 样本详情） === //
+            '<aside class="studio-pane studio-pane--right" aria-label="采集、体检与样本检查器">' +
+              '<div class="studio-tabbar" role="tablist">' +
+                '<button class="studio-tab is-active" type="button" role="tab" aria-selected="true" data-dstab="capture">' +
+                  '<span class="status-dot" id="ds-tab-dot-capture"></span>采集' +
+                "</button>" +
+                '<button class="studio-tab" type="button" role="tab" aria-selected="false" data-dstab="split">' +
+                  '<span class="status-dot" id="ds-tab-dot-split"></span>体检与划分' +
+                "</button>" +
+                '<button class="studio-tab" type="button" role="tab" aria-selected="false" data-dstab="inspect">样本详情</button>' +
+              "</div>" +
 
-                '<section class="card" aria-labelledby="ds-split-title">' +
-                  '<div class="card-header">' +
-                    '<h2 class="card-title" id="ds-split-title">划分训练 / 验证</h2>' +
+              // Tab 1: 实时采集
+              '<div class="studio-pane__body" id="ds-panel-capture">' +
+                '<div class="studio-section">' +
+                  '<div class="studio-section__head">' +
+                    "<span>实时图像采集</span>" +
+                    '<span class="pill pill-neutral" id="ds-capture-pill"><span class="pill-dot"></span><span id="ds-capture-pill-text">未采集</span></span>' +
                   "</div>" +
-                  '<div class="card-body">' +
+                  '<div class="field">' +
+                    '<label class="field-label" for="ds-capture-class">存入目标类别</label>' +
+                    '<select class="field-select" id="ds-capture-class"></select>' +
+                    '<p class="field-hint" id="ds-capture-target">正在存入：未选择数据集</p>' +
+                  "</div>" +
+                  '<div class="field">' +
+                    '<label class="field-label" for="ds-interval">连续采集间隔（毫秒）</label>' +
+                    '<input class="field-input mono" id="ds-interval" type="number" min="' + CAPTURE_INTERVAL_MIN + '" max="' + CAPTURE_INTERVAL_MAX + '" step="50" value="' + CAPTURE_INTERVAL_DEFAULT + '">' +
+                    '<p class="field-hint">建议 500ms 左右，拍完一批后换角度再启下一批。</p>' +
+                  "</div>" +
+                  '<div class="actions">' +
+                    '<button class="btn btn-secondary btn-sm" type="button" id="ds-capture-one" disabled>' + ico("camera", 13) + " 采集一张</button>" +
+                    '<button class="btn btn-primary btn-sm grow" type="button" id="ds-capture-start" disabled>' + ico("play", 12) + " 开始连续采集</button>" +
+                    '<button class="btn btn-danger btn-sm grow" type="button" id="ds-capture-stop" disabled hidden>' + ico("stopSquare", 12) + " 停止采集</button>" +
+                  "</div>" +
+                  '<div class="dev-note-line" id="ds-capture-reason">正在检测手机推流状态…</div>' +
+                "</div>" +
+
+                '<div class="studio-section">' +
+                  '<div class="studio-section__head"><span>当前采集批次状态</span></div>' +
+                  '<div class="dev-param-list">' +
+                    '<div class="dev-param-row"><span class="dev-param-row__k">本批次已采</span><span class="dev-param-row__v" id="ds-captured-count">—</span></div>' +
+                    '<div class="dev-param-row"><span class="dev-param-row__k">当前批次号</span><span class="dev-param-row__v" id="ds-batch-id">—</span></div>' +
+                    '<div class="dev-param-row"><span class="dev-param-row__k">数据集总样本</span><span class="dev-param-row__v" id="ds-total-samples">—</span></div>' +
+                  "</div>" +
+                  '<p class="field-hint">样本严格来自手机实时 MJPEG 流；离线时不写入空图或示例图。一次“开始 → 停止”记为一个独立批次，划分时绝不拆开。</p>' +
+                  '<div class="actions">' +
+                    '<a class="btn btn-ghost btn-xs" href="#/devices">' + ico("smartphone", 12) + " 设备管理</a>" +
+                    '<a class="btn btn-ghost btn-xs" href="#/lab">' + ico("eye", 12) + " 视觉实验室</a>" +
+                  "</div>" +
+                "</div>" +
+              "</div>" +
+
+              // Tab 2: 数据体检与按批次划分
+              '<div class="studio-pane__body" id="ds-panel-split" hidden>' +
+                '<div class="studio-section">' +
+                  '<div class="studio-section__head">' +
+                    "<span>完整性体检（pvl_split）</span>" +
+                    '<button class="btn btn-ghost btn-xs" type="button" id="ds-check-refresh">' + ico("refresh", 12) + " 重新体检</button>" +
+                  "</div>" +
+                  '<div id="ds-check-result"><p class="field-hint">先打开数据集以运行体检。</p></div>' +
+                  '<p class="field-hint">每类至少 2 个采集批次才能切出独立验证集，防止相邻连拍帧泄漏导致验证准确率虚高。</p>' +
+                "</div>" +
+
+                '<div class="studio-section">' +
+                  '<div class="studio-section__head"><span>按批次划分训练 / 验证集</span></div>' +
+                  '<div class="wb-quick-form__row">' +
                     '<div class="field">' +
                       '<label class="field-label" for="ds-val-ratio">验证集比例</label>' +
-                      '<input class="field-input" id="ds-val-ratio" type="number" ' +
-                        'min="0.05" max="0.5" step="0.05" value="0.2">' +
-                      '<p class="field-hint">按批次切分：同一批次要么全进训练、要么全进验证，' +
-                        "因此实际比例通常不是精确值。</p>" +
+                      '<input class="field-input mono" id="ds-val-ratio" type="number" min="0.05" max="0.5" step="0.05" value="0.2">' +
                     "</div>" +
                     '<div class="field">' +
                       '<label class="field-label" for="ds-seed">随机种子</label>' +
-                      '<input class="field-input" id="ds-seed" type="number" ' +
-                        'min="0" step="1" value="1234">' +
-                      '<p class="field-hint">同一个种子与比例会得到同一份划分，便于复现。</p>' +
-                    "</div>" +
-                    '<div class="actions">' +
-                      '<button class="btn btn-primary" type="button" id="ds-split-run" disabled>' +
-                        "执行划分</button>" +
-                      '<span class="btn-reason" id="ds-split-reason">先打开数据集。</span>' +
-                    "</div>" +
-                    '<p class="field-error" id="ds-split-error" hidden></p>' +
-                    '<div id="ds-split-result"></div>' +
-                    '<div class="banner banner-info" id="ds-split-status">' +
-                      '<div class="banner__content">' +
-                        '<span class="banner__body" id="ds-split-status-text">尚未打开数据集。</span>' +
-                      "</div>" +
-                    "</div>" +
-                    '<div class="actions">' +
-                      '<a class="btn btn-primary is-disabled" href="#/train" id="ds-goto-train" ' +
-                        'aria-disabled="true">去训练模型</a>' +
-                      '<span class="btn-reason" id="ds-goto-train-reason">先完成划分，再进入训练。</span>' +
+                      '<input class="field-input mono" id="ds-seed" type="number" min="0" step="1" value="1234">' +
                     "</div>" +
                   "</div>" +
-                "</section>" +
-
+                  '<div class="actions">' +
+                    '<button class="btn btn-primary btn-sm grow" type="button" id="ds-split-run" disabled>执行按批次划分</button>' +
+                  "</div>" +
+                  '<p class="field-hint" id="ds-split-reason">先打开数据集。</p>' +
+                  '<p class="field-error" id="ds-split-error" hidden></p>' +
+                  '<div id="ds-split-result"></div>' +
+                  '<div class="dev-note-line" id="ds-split-status-text">尚未打开数据集。</div>' +
+                  '<div class="actions">' +
+                    '<a class="btn btn-secondary btn-sm grow is-disabled" href="#/train" id="ds-goto-train-side" aria-disabled="true">前往模型训练 →</a>' +
+                  "</div>" +
+                  '<p class="field-hint" id="ds-goto-train-reason">先完成划分，再进入训练。</p>' +
+                "</div>" +
               "</div>" +
 
-            "</div>" +
-          "</div>" +
+              // Tab 3: 样本预览与数据集属性
+              '<div class="studio-pane__body" id="ds-panel-inspect" hidden>' +
+                '<div id="ds-sample-inspector"></div>' +
+              "</div>" +
+            "</aside>" +
 
+          "</div>" +
         "</div>";
 
       // ---- DOM 引用 ----
+      var toolbarName = root.querySelector("#ds-toolbar-name");
+      var toolbarMeta = root.querySelector("#ds-toolbar-meta");
       var devicePill = root.querySelector("#ds-device-pill");
       var devicePillText = root.querySelector("#ds-device-pill-text");
-      var listBox = root.querySelector("#ds-list");
-      var listEmpty = root.querySelector("#ds-list-empty");
+      var gotoTrainTop = root.querySelector("#ds-goto-train");
+      var gotoTrainSide = root.querySelector("#ds-goto-train-side");
+      var gotoTrainReason = root.querySelector("#ds-goto-train-reason");
+
+      var chips = {
+        create: root.querySelector("#ds-chip-create"),
+        capture: root.querySelector("#ds-chip-capture"),
+        check: root.querySelector("#ds-chip-check"),
+        split: root.querySelector("#ds-chip-split"),
+      };
+
       var countBadge = root.querySelector("#ds-count-badge");
+      var toggleCreateBtn = root.querySelector("#ds-toggle-create");
+      var cancelCreateBtn = root.querySelector("#ds-cancel-create");
       var createForm = root.querySelector("#ds-create-form");
       var createError = root.querySelector("#ds-create-error");
-      var stepBadges = {
-        create: root.querySelector("#ds-step-create-badge"),
-        capture: root.querySelector("#ds-step-capture-badge"),
-        check: root.querySelector("#ds-step-check-badge"),
-        split: root.querySelector("#ds-step-split-badge"),
-      };
-      var stepItems = {
-        create: root.querySelector("#ds-step-create"),
-        capture: root.querySelector("#ds-step-capture"),
-        check: root.querySelector("#ds-step-check"),
-        split: root.querySelector("#ds-step-split"),
-      };
-      var noDataset = root.querySelector("#ds-no-dataset");
-      var classesBox = root.querySelector("#ds-classes");
+      var listBox = root.querySelector("#ds-list");
+      var listEmpty = root.querySelector("#ds-list-empty");
+
+      var classesCount = root.querySelector("#ds-classes-count");
+      var noDatasetHint = root.querySelector("#ds-no-dataset-hint");
+      var classesWrap = root.querySelector("#ds-classes-wrap");
       var classList = root.querySelector("#ds-class-list");
       var addClassInput = root.querySelector("#ds-add-class");
       var addClassBtn = root.querySelector("#ds-add-class-btn");
-      var currentName = root.querySelector("#ds-current-name");
+      var batchesCount = root.querySelector("#ds-batches-count");
+      var batchPills = root.querySelector("#ds-batch-pills");
+
+      var galleryContext = root.querySelector("#ds-gallery-context");
       var filterSelect = root.querySelector("#ds-sample-filter");
+      var densityNormal = root.querySelector("#ds-density-normal");
+      var densityCompact = root.querySelector("#ds-density-compact");
       var thumbs = root.querySelector("#ds-thumbs");
       var thumbsEmpty = root.querySelector("#ds-thumbs-empty");
       var thumbsEmptyTitle = root.querySelector("#ds-thumbs-empty-title");
       var thumbsEmptyDesc = root.querySelector("#ds-thumbs-empty-desc");
+
+      var tabDotCapture = root.querySelector("#ds-tab-dot-capture");
+      var tabDotSplit = root.querySelector("#ds-tab-dot-split");
+      var panels = {
+        capture: root.querySelector("#ds-panel-capture"),
+        split: root.querySelector("#ds-panel-split"),
+        inspect: root.querySelector("#ds-panel-inspect"),
+      };
+
+      var capturePill = root.querySelector("#ds-capture-pill");
+      var capturePillText = root.querySelector("#ds-capture-pill-text");
       var captureClass = root.querySelector("#ds-capture-class");
       var captureTarget = root.querySelector("#ds-capture-target");
       var intervalInput = root.querySelector("#ds-interval");
@@ -343,30 +315,30 @@
       var captureStartBtn = root.querySelector("#ds-capture-start");
       var captureStopBtn = root.querySelector("#ds-capture-stop");
       var captureReason = root.querySelector("#ds-capture-reason");
-      var capturePill = root.querySelector("#ds-capture-pill");
-      var capturePillText = root.querySelector("#ds-capture-pill-text");
       var capturedCount = root.querySelector("#ds-captured-count");
       var batchIdNode = root.querySelector("#ds-batch-id");
       var totalSamples = root.querySelector("#ds-total-samples");
-      var checkResult = root.querySelector("#ds-check-result");
+
       var checkRefresh = root.querySelector("#ds-check-refresh");
+      var checkResult = root.querySelector("#ds-check-result");
       var ratioInput = root.querySelector("#ds-val-ratio");
       var seedInput = root.querySelector("#ds-seed");
       var splitRun = root.querySelector("#ds-split-run");
       var splitReason = root.querySelector("#ds-split-reason");
       var splitError = root.querySelector("#ds-split-error");
       var splitResult = root.querySelector("#ds-split-result");
-      var splitStatusBox = root.querySelector("#ds-split-status");
       var splitStatusText = root.querySelector("#ds-split-status-text");
-      var gotoTrain = root.querySelector("#ds-goto-train");
-      var gotoTrainReason = root.querySelector("#ds-goto-train-reason");
+      var sampleInspector = root.querySelector("#ds-sample-inspector");
 
       // ---- 页面状态 ----
       var state = {
         datasets: [],
-        current: null,          // /api/datasets/current 快照
+        current: null,
         samples: [],
         filterClass: "",
+        filterBatch: "",
+        selectedSamplePath: "",
+        activeTab: "capture",
         deviceConnected: false,
         deviceReason: "正在检测手机连接状态…",
         capturing: false,
@@ -377,11 +349,29 @@
       };
       var destroyed = false;
       var timers = { current: null, device: null };
+      var pollLocks = { current: false, device: false };
 
-      // ---- 小工具 ----
+      function switchTab(tabName) {
+        state.activeTab = tabName;
+        root.querySelectorAll("[data-dstab]").forEach(function (btn) {
+          var active = btn.getAttribute("data-dstab") === tabName;
+          btn.classList.toggle("is-active", active);
+          btn.setAttribute("aria-selected", String(active));
+        });
+        Object.keys(panels).forEach(function (k) {
+          if (panels[k]) panels[k].hidden = k !== tabName;
+        });
+      }
+
+      root.querySelectorAll("[data-dstab]").forEach(function (btn) {
+        btn.addEventListener("click", function () {
+          switchTab(btn.getAttribute("data-dstab"));
+        });
+      });
+
       function showError(node, message, hint) {
         node.hidden = false;
-        node.textContent = hint ? message + " " + hint : message;
+        node.textContent = hint ? (message + " " + hint) : message;
       }
 
       function clearError(node) {
@@ -389,35 +379,32 @@
         node.textContent = "";
       }
 
-      function setBadge(node, text, kind) {
-        node.textContent = text;
-        node.className = "badge " + (kind || "badge-neutral");
-      }
-
       function setCapturePill(text, kind) {
-        capturePill.classList.remove("pill-neutral", "pill-success", "pill-warning",
-                                     "pill-danger", "pill-live");
+        capturePill.classList.remove("pill-neutral", "pill-success", "pill-warning", "pill-danger", "pill-live");
         capturePill.classList.add("pill-" + (kind || "neutral"));
         capturePillText.textContent = text;
+        tabDotCapture.className = "status-dot" + (kind === "live" ? " status-dot--green" : "");
       }
 
-      /** 采集不可用的真实原因：按钮禁用时必须同时显示这段文字。 */
+      function setTrainLink(enabled, reason) {
+        [gotoTrainTop, gotoTrainSide].forEach(function (link) {
+          if (!link) return;
+          link.classList.toggle("is-disabled", !enabled);
+          link.setAttribute("aria-disabled", enabled ? "false" : "true");
+        });
+        if (gotoTrainReason) gotoTrainReason.textContent = reason;
+      }
+
       function captureBlockReason() {
-        if (!state.current || !state.current.opened) {
-          return "还没有打开数据集：先创建或打开一个数据集。";
-        }
-        if (!state.current.classes || !state.current.classes.length) {
-          return "数据集里还没有类别：先添加至少一个类别。";
-        }
-        if (!state.deviceConnected) {
-          return "请先在实验台连接手机：" + state.deviceReason;
-        }
+        if (!state.current || !state.current.opened) return "未打开数据集：请先在左侧选择或新建数据集。";
+        if (!state.current.classes || !state.current.classes.length) return "当前数据集尚无类别：请先在左侧添加至少一个类别。";
+        if (!state.deviceConnected) return "手机未就绪：" + state.deviceReason;
         return "";
       }
 
       function renderCaptureAvailability() {
         var reason = captureBlockReason();
-        var blocked = !!reason;
+        var blocked = Boolean(reason);
         captureOneBtn.disabled = blocked || state.captureBusy;
         captureStartBtn.disabled = blocked || state.capturing;
         captureStopBtn.disabled = !state.capturing;
@@ -426,58 +413,51 @@
         if (reason) {
           captureReason.textContent = reason;
         } else if (state.capturing) {
-          captureReason.textContent = "正在连续采集：每次停止会结束一个批次。";
+          captureReason.textContent = "正在连续采集：点击“停止采集”将闭合当前独立批次。";
         } else {
-          captureReason.textContent = "";
+          captureReason.textContent = "手机实时流就绪：可单张抓拍或开启连续批次采集。";
         }
       }
 
       function renderSteps() {
-        var opened = !!(state.current && state.current.opened);
+        var opened = Boolean(state.current && state.current.opened);
         var classes = opened ? (state.current.classes || []).length : 0;
-        var total = opened ? state.current.total_samples : 0;
-        var ready = !!(state.checkInfo && state.checkInfo.ready);
-        var splitOk = !!(state.splitInfo && state.splitInfo.exists);
+        var total = opened ? (state.current.total_samples || 0) : 0;
+        var ready = Boolean(state.checkInfo && state.checkInfo.ready);
+        var splitOk = Boolean(state.splitInfo && state.splitInfo.exists);
 
-        setBadge(stepBadges.create, opened ? "已完成" : "未开始",
-                 opened ? "badge-success" : "badge-neutral");
-        stepItems.create.classList.toggle("is-done", opened);
-        stepItems.create.classList.toggle("is-active", !opened);
+        chips.create.className = "ds-step-chip " + (opened ? "is-done" : "is-active");
+        chips.create.textContent = opened ? "1 建集 ✓" : "1 建集";
 
-        setBadge(stepBadges.capture, total > 0 ? total + " 张" : "未开始",
-                 total > 0 ? "badge-success" : "badge-neutral");
-        stepItems.capture.classList.toggle("is-done", total > 0);
-        stepItems.capture.classList.toggle("is-active", opened && classes >= 2 && total === 0);
+        chips.capture.className = "ds-step-chip " + (total > 0 ? "is-done" : (opened && classes >= 2 ? "is-active" : ""));
+        chips.capture.textContent = total > 0 ? ("2 采集 · " + total + "张") : "2 采集";
 
-        setBadge(stepBadges.check, !opened ? "未开始" : (ready ? "通过" : "有问题"),
-                 !opened ? "badge-neutral" : (ready ? "badge-success" : "badge-danger"));
-        stepItems.check.classList.toggle("is-done", ready);
-        stepItems.check.classList.toggle("is-active", opened && total > 0 && !ready);
-        stepItems.check.classList.toggle("is-blocked", opened && total > 0 && !ready);
+        var checkBlocked = opened && total > 0 && state.checkInfo && !ready;
+        chips.check.className = "ds-step-chip " + (ready ? "is-done" : (checkBlocked ? "is-blocked" : ""));
+        chips.check.textContent = !opened ? "3 体检" : (ready ? "3 体检 ✓" : (checkBlocked ? "3 体检 !" : "3 体检"));
 
-        setBadge(stepBadges.split, splitOk ? "已划分" : "未划分",
-                 splitOk ? "badge-success" : "badge-neutral");
-        stepItems.split.classList.toggle("is-done", splitOk);
-        stepItems.split.classList.toggle("is-active", ready && !splitOk);
+        chips.split.className = "ds-step-chip " + (splitOk ? "is-done" : (ready ? "is-active" : ""));
+        chips.split.textContent = splitOk ? "4 已划分 ✓" : "4 划分";
+
+        tabDotSplit.className = "status-dot" + (splitOk ? " status-dot--green" : (checkBlocked ? " status-dot--amber" : ""));
       }
 
       // ---- 数据集列表 ----
       async function loadDatasets() {
         try {
           var data = await PVL.api("/api/datasets");
+          if (destroyed) return;
           state.datasets = data.datasets || [];
           renderDatasetList();
         } catch (error) {
-          var info = PVL.describeError(error);
+          if (destroyed) return;
           listEmpty.hidden = false;
-          listEmpty.querySelector("h3").textContent = "数据集列表加载失败";
-          listEmpty.querySelector("p").textContent = info.message +
-            (info.hint ? " " + info.hint : "");
+          listEmpty.textContent = "数据集列表加载失败：" + PVL.describeError(error).message;
         }
       }
 
       function renderDatasetList() {
-        countBadge.textContent = state.datasets.length + " 个";
+        countBadge.textContent = String(state.datasets.length);
         if (!state.datasets.length) {
           listBox.innerHTML = "";
           listEmpty.hidden = false;
@@ -485,110 +465,112 @@
         }
         listEmpty.hidden = true;
         listBox.innerHTML = state.datasets.map(function (item) {
-          var active = !!(state.current && state.current.opened &&
-                          state.current.root === item.root);
-          return '<li class="card card--flat" data-root="' + PVL.escapeHtml(item.root) + '">' +
-            '<div class="card-body" style="padding:var(--space-3) var(--space-4)">' +
-              '<div class="row row--between">' +
-                '<div style="min-width:0">' +
-                  '<p class="card-title truncate">' + PVL.escapeHtml(item.name) + "</p>" +
-                  '<p class="field-hint">' +
-                    PVL.escapeHtml(String(item.classes)) + " 类 · " +
-                    PVL.escapeHtml(String(item.samples)) + " 张</p>" +
-                "</div>" +
-                '<button class="btn btn-secondary btn-sm" type="button" data-open="' +
-                  PVL.escapeHtml(item.root) + '"' + (active ? " disabled" : "") + ">" +
-                  (active ? "已打开" : "打开") + "</button>" +
-              "</div>" +
-            "</div>" +
-          "</li>";
+          var active = Boolean(state.current && state.current.opened && state.current.root === item.root);
+          return '<button type="button" class="ds-resource-item' + (active ? " is-active" : "") + '" ' +
+            'role="option" aria-selected="' + String(active) + '" data-open="' + esc(item.root) + '">' +
+            '<span class="ds-resource-item__main">' +
+              ico("folder", 14) +
+              '<span class="ds-resource-item__name">' + esc(item.name) + "</span>" +
+            "</span>" +
+            '<span class="ds-resource-item__meta">' + esc(String(item.classes)) + "类·" + esc(String(item.samples)) + "</span>" +
+          "</button>";
         }).join("");
       }
 
       // ---- 当前数据集 ----
       async function loadCurrent(light) {
+        if (pollLocks.current) return;
+        pollLocks.current = true;
         try {
           state.current = await PVL.api("/api/datasets/current");
         } catch (error) {
           var info = PVL.describeError(error);
           if (info.code === "no_dataset") {
             state.current = null;
-          } else if (!light) {
+          } else if (!light && !destroyed) {
             PVL.toast("读取当前数据集失败：" + info.message, "danger");
             return;
           }
+        } finally {
+          pollLocks.current = false;
         }
-        if (light) {
-          applyCurrentSnapshot();
-        } else {
-          renderCurrent();
-        }
+        if (destroyed) return;
+        if (light) applyCurrentSnapshot();
+        else renderCurrent();
       }
 
-      /** 轮询用的轻量刷新：只改计数与状态，不重建网格（避免缩略图反复重载）。 */
       function applyCurrentSnapshot() {
-        var current = state.current;
-        if (!current || !current.opened) {
+        var cur = state.current;
+        if (!cur || !cur.opened) {
           renderSteps();
           return;
         }
-        totalSamples.textContent = String(current.total_samples);
-        capturedCount.textContent = String(current.captured_in_batch);
-        batchIdNode.textContent = current.current_batch || "—";
-        (current.classes || []).forEach(function (item) {
-          var node = classList.querySelector(
-            '[data-name="' + item.name + '"] .ds-class-meta');
-          if (node) {
-            node.textContent = item.count + " 张 · " + item.batches + " 个批次";
-          }
+        totalSamples.textContent = String(cur.total_samples);
+        capturedCount.textContent = String(cur.captured_in_batch);
+        batchIdNode.textContent = cur.current_batch || "—";
+        toolbarMeta.textContent = (cur.classes || []).length + " 类 · " + (cur.total_samples || 0) + " 样本";
+        (cur.classes || []).forEach(function (item) {
+          var metaEl = classList.querySelector('[data-class-row="' + item.name + '"] .ds-class-row__meta');
+          if (metaEl) metaEl.textContent = item.count + " 张 · " + item.batches + " 批";
         });
-        if (current.capturing && !state.capturing) {
+        if (cur.capturing && !state.capturing) {
           state.capturing = true;
           startCaptureTimer();
-        } else if (!current.capturing && state.capturing) {
+        } else if (!cur.capturing && state.capturing) {
           stopCaptureTimer(false);
         }
-        setCapturePill(state.capturing ? "采集中" : "未采集",
-                       state.capturing ? "live" : "neutral");
+        setCapturePill(state.capturing ? "采集中" : "未采集", state.capturing ? "live" : "neutral");
         renderCaptureAvailability();
         renderSteps();
       }
 
       function renderCurrent() {
-        var current = state.current;
-        if (!current || !current.opened) {
-          noDataset.hidden = false;
-          classesBox.hidden = true;
-          currentName.textContent = "未打开数据集";
-          currentName.className = "badge badge-neutral";
+        var cur = state.current;
+        renderDatasetList();
+        if (!cur || !cur.opened) {
+          toolbarName.textContent = "未打开数据集";
+          toolbarMeta.textContent = state.datasets.length ? ("本机共 " + state.datasets.length + " 个数据集") : "—";
+          classesCount.textContent = "0 类";
+          batchesCount.textContent = "0 批";
+          noDatasetHint.hidden = false;
+          classesWrap.hidden = true;
+          classList.innerHTML = "";
+          batchPills.innerHTML = '<span class="field-hint">打开数据集后展示真实批次分布。</span>';
+          captureClass.innerHTML = "";
           captureTarget.textContent = "正在存入：未选择数据集";
           setCapturePill("未采集", "neutral");
           capturedCount.textContent = "—";
           batchIdNode.textContent = "—";
           totalSamples.textContent = "—";
-          classList.innerHTML = "";
-          captureClass.innerHTML = "";
           state.samples = [];
-          renderThumbs();
-          splitRun.disabled = true;
-          splitReason.textContent = "先创建或打开一个数据集。";
-          splitStatusText.textContent = "尚未打开数据集，无法划分。";
-          splitStatusBox.className = "banner banner-info";
-          splitResult.innerHTML = "";
+          state.filterClass = "";
+          state.filterBatch = "";
+          state.selectedSamplePath = "";
           state.splitInfo = null;
           state.checkInfo = null;
-          checkResult.innerHTML = "";
+          splitRun.disabled = true;
+          splitReason.textContent = "请先在左侧选择或创建数据集。";
+          splitStatusText.textContent = "尚未打开数据集，无法执行按批次划分。";
+          splitResult.innerHTML = "";
+          checkResult.innerHTML = '<p class="field-hint">先打开数据集以运行体检。</p>';
           setTrainLink(false, "先完成划分，再进入训练。");
+          renderThumbs();
+          renderSampleInspector();
           renderSteps();
           renderCaptureAvailability();
           return;
         }
 
-        noDataset.hidden = true;
-        classesBox.hidden = false;
-        currentName.textContent = current.name;
-        currentName.className = "badge badge-info";
-        var classes = current.classes || [];
+        var classes = cur.classes || [];
+        toolbarName.textContent = cur.name;
+        toolbarMeta.textContent = classes.length + " 类 · " + (cur.total_samples || 0) + " 样本";
+        classesCount.textContent = classes.length + " 类";
+        noDatasetHint.hidden = true;
+        classesWrap.hidden = false;
+        totalSamples.textContent = String(cur.total_samples || 0);
+        capturedCount.textContent = String(cur.captured_in_batch || 0);
+        batchIdNode.textContent = cur.current_batch || "—";
+
         var selected = captureClass.value;
         if (!selected || !classes.some(function (item) { return item.name === selected; })) {
           selected = classes.length ? classes[0].name : "";
@@ -596,167 +578,255 @@
         renderClassList(classes, selected);
         renderFilterOptions(classes);
         renderCaptureAvailability();
-        setCapturePill(state.capturing ? "采集中" : "未采集",
-                       state.capturing ? "live" : "neutral");
+        setCapturePill(state.capturing ? "采集中" : "未采集", state.capturing ? "live" : "neutral");
 
         var hasClasses = classes.length > 0;
         splitRun.disabled = !hasClasses;
-        splitReason.textContent = hasClasses
-          ? "按批次切分，结果写入 split.json。"
-          : "先添加至少 2 个类别，再执行划分。";
+        splitReason.textContent = hasClasses ? "按采集批次切分，结果写入 split.json。" : "先添加至少 2 个类别再划分。";
         if (hasClasses) loadSplitStatus();
         loadCheck();
         loadSamples();
+        renderSampleInspector();
         renderSteps();
       }
 
       function renderClassList(classes, selected) {
-        classList.innerHTML = classes.map(function (item) {
-          return '<li class="card card--flat" data-name="' + PVL.escapeHtml(item.name) + '">' +
-            '<div class="card-body" style="padding:var(--space-3) var(--space-4)">' +
-              '<div class="row row--between">' +
-                '<div style="min-width:0">' +
-                  '<p class="card-title truncate">' +
-                    PVL.escapeHtml(item.display_name) + "</p>" +
-                  '<p class="field-hint ds-class-meta">' +
-                    PVL.escapeHtml(String(item.count)) + " 张 · " +
-                    PVL.escapeHtml(String(item.batches)) + " 个批次</p>" +
-                "</div>" +
-                '<div class="actions">' +
-                  '<button class="btn btn-ghost btn-sm" type="button" data-rename="' +
-                    PVL.escapeHtml(item.name) + '">重命名</button>' +
-                  '<button class="btn btn-ghost btn-sm" type="button" data-remove="' +
-                    PVL.escapeHtml(item.name) + '">删除</button>' +
-                "</div>" +
-              "</div>" +
-            "</div>" +
-          "</li>";
-        }).join("");
+        if (!classes.length) {
+          classList.innerHTML = '<p class="field-hint">当前数据集尚无类别，在下方添加至少 2 个类别。</p>';
+        } else {
+          classList.innerHTML = classes.map(function (item) {
+            var active = state.filterClass === item.name;
+            return '<div class="ds-class-row' + (active ? " is-active" : "") + '" data-class-row="' + esc(item.name) + '">' +
+              '<button type="button" class="ds-class-row__select" data-filter-class="' + esc(item.name) + '">' +
+                '<span class="ds-class-row__name">' + esc(item.display_name) + "</span>" +
+                '<span class="ds-class-row__meta">' + esc(String(item.count)) + " 张 · " + esc(String(item.batches)) + " 批</span>" +
+              "</button>" +
+              '<span class="ds-class-row__ops">' +
+                '<button class="rp-icon-btn" type="button" data-rename="' + esc(item.name) + '" title="重命名类别">' + ico("edit", 12) + "</button>" +
+                '<button class="rp-icon-btn" type="button" data-remove="' + esc(item.name) + '" title="删除类别">' + ico("trash", 12) + "</button>" +
+              "</span>" +
+            "</div>";
+          }).join("");
+        }
+
         captureClass.innerHTML = classes.length
           ? classes.map(function (item) {
               var attr = item.name === selected ? " selected" : "";
-              return '<option value="' + PVL.escapeHtml(item.name) + '"' + attr + ">" +
-                PVL.escapeHtml(item.display_name) + "（" +
-                PVL.escapeHtml(String(item.count)) + " 张）</option>";
+              return '<option value="' + esc(item.name) + '"' + attr + ">" +
+                esc(item.display_name) + "（" + esc(String(item.count)) + " 张）</option>";
             }).join("")
           : '<option value="">（还没有类别）</option>';
+
         var display = selected;
-        classes.forEach(function (item) {
-          if (item.name === selected) display = item.display_name;
-        });
-        captureTarget.textContent = "正在存入 " + state.current.name + " → " +
-          (display || "（还没有类别）");
+        classes.forEach(function (item) { if (item.name === selected) display = item.display_name; });
+        captureTarget.textContent = "正在存入：" + state.current.name + " → " + (display || "（无类别）");
       }
 
       function renderFilterOptions(classes) {
         filterSelect.innerHTML = '<option value="">全部类别（' +
-          PVL.escapeHtml(String(state.current ? state.current.total_samples : 0)) +
-          " 张）</option>" +
+          esc(String(state.current ? state.current.total_samples : 0)) + " 张）</option>" +
           classes.map(function (item) {
             var attr = item.name === state.filterClass ? " selected" : "";
-            return '<option value="' + PVL.escapeHtml(item.name) + '"' + attr + ">" +
-              PVL.escapeHtml(item.display_name) + "（" +
-              PVL.escapeHtml(String(item.count)) + " 张）</option>";
+            return '<option value="' + esc(item.name) + '"' + attr + ">" +
+              esc(item.display_name) + "（" + esc(String(item.count)) + " 张）</option>";
           }).join("");
       }
 
-      // ---- 样本 ----
+      function resolveBatchId(sample) {
+        if (!sample) return "loose";
+        var norm = String(sample.path || "").replace(/\\/g, "/");
+        var parts = norm.split("/").filter(Boolean);
+        // 兼容后端 images/<class>/<batch>/<file> 目录结构，真实提取批次目录名
+        if (parts.length >= 4 && parts[0] === "images") {
+          return parts[2];
+        }
+        return sample.batch || "loose";
+      }
+
+      function renderBatchPills() {
+        var counts = {};
+        state.samples.forEach(function (s) {
+          var b = resolveBatchId(s);
+          counts[b] = (counts[b] || 0) + 1;
+        });
+        var keys = Object.keys(counts);
+        batchesCount.textContent = keys.length + " 批";
+        if (!keys.length) {
+          batchPills.innerHTML = '<span class="field-hint">当前筛选范围下暂无批次样本。</span>';
+          return;
+        }
+        var html = '<button type="button" class="ds-batch-pill' + (state.filterBatch === "" ? " is-active" : "") + '" data-batch="">全部 (' + state.samples.length + ")</button>";
+        keys.forEach(function (b) {
+          var shortLabel = b.length > 18 ? (b.slice(0, 10) + "…" + b.slice(-4)) : b;
+          html += '<button type="button" class="ds-batch-pill' + (state.filterBatch === b ? " is-active" : "") + '" data-batch="' + esc(b) + '" title="' + esc(b) + '">' + esc(shortLabel) + " (" + counts[b] + ")</button>";
+        });
+        batchPills.innerHTML = html;
+      }
+
+      // ---- 样本与画廊 ----
       async function loadSamples() {
         if (!state.current || !state.current.opened) {
           state.samples = [];
+          renderBatchPills();
           renderThumbs();
           return;
         }
         try {
           var data = await PVL.api("/api/datasets/samples" +
             (state.filterClass ? "?class=" + encodeURIComponent(state.filterClass) : ""));
+          if (destroyed) return;
           state.samples = data.samples || [];
         } catch (error) {
+          if (destroyed) return;
           var info = PVL.describeError(error);
-          if (info.code !== "no_dataset") {
-            PVL.toast("样本列表加载失败：" + info.message, "danger");
-          }
+          if (info.code !== "no_dataset") PVL.toast("样本列表加载失败：" + info.message, "danger");
           state.samples = [];
         }
+        if (state.filterBatch && !state.samples.some(function (s) { return resolveBatchId(s) === state.filterBatch; })) {
+          state.filterBatch = "";
+        }
+        renderBatchPills();
         renderThumbs();
+        renderSampleInspector();
+      }
+
+      function filteredSamples() {
+        if (!state.filterBatch) return state.samples;
+        return state.samples.filter(function (s) { return resolveBatchId(s) === state.filterBatch; });
       }
 
       function renderThumbs() {
-        var samples = state.samples;
-        if (!state.current || !state.current.opened) {
+        var cur = state.current;
+        if (!cur || !cur.opened) {
+          galleryContext.textContent = "尚未打开数据集";
           thumbs.innerHTML = "";
           thumbsEmpty.hidden = false;
           thumbsEmptyTitle.textContent = "还没有打开数据集";
-          thumbsEmptyDesc.textContent =
-            "先创建或打开一个数据集，这里会显示已采集的样本缩略图。";
+          thumbsEmptyDesc.textContent = "在左侧选择一个已有数据集，或点击“新建”创建分类数据集后开始采集。";
           return;
         }
-        if (!samples.length) {
+
+        var list = filteredSamples();
+        var ctxParts = [cur.name];
+        ctxParts.push(state.filterClass ? ("类别：" + state.filterClass) : "全部类别");
+        if (state.filterBatch) ctxParts.push("批次：" + state.filterBatch);
+        ctxParts.push("共 " + list.length + " 张");
+        galleryContext.textContent = ctxParts.join(" · ");
+
+        if (!list.length) {
           thumbs.innerHTML = "";
           thumbsEmpty.hidden = false;
-          if (state.filterClass) {
-            thumbsEmptyTitle.textContent = "这个类别还没有图片";
-            thumbsEmptyDesc.textContent = "选好类别后点“采集一张”，先拍 20–30 张。";
-          } else {
-            thumbsEmptyTitle.textContent = "数据集里还没有图片";
-            thumbsEmptyDesc.textContent =
-              "连接手机后选一个类别，先拍 20–30 张；每类至少 2 个批次才能划分验证集。";
-          }
+          thumbsEmptyTitle.textContent = state.filterClass ? "该筛选条件下暂无图片" : "数据集里还没有样本图片";
+          thumbsEmptyDesc.textContent = "连接旧手机后在右侧“采集”面板抓拍样本；每类至少拍摄 2 个独立批次才能划分验证集。";
           return;
         }
+
         thumbsEmpty.hidden = true;
-        var shown = samples.slice(0, SAMPLE_LIMIT);
+        var shown = list.slice(0, SAMPLE_LIMIT);
         thumbs.innerHTML = shown.map(function (sample) {
           var cls = sample.class || "";
-          var batch = sample.batch || "loose";
-          var caption = cls + " · " + batch;
-          return '<figure class="thumb-item" data-path="' + PVL.escapeHtml(sample.path) + '">' +
-            '<img src="' + PVL.escapeHtml(sample.url) + '" alt="样本 ' +
-              PVL.escapeHtml(sample.path) + '" loading="lazy">' +
-            '<button class="badge badge-danger thumb-item__badge" type="button" ' +
-              'data-delete="' + PVL.escapeHtml(sample.path) + '" ' +
-              'aria-label="删除样本 ' + PVL.escapeHtml(sample.path) + '" ' +
-              'title="删除这张样本">删除</button>' +
-            '<figcaption class="thumb-item__caption" title="' +
-              PVL.escapeHtml(caption) + '">' + PVL.escapeHtml(caption) + "</figcaption>" +
+          var batch = resolveBatchId(sample);
+          var selected = sample.path === state.selectedSamplePath;
+          return '<figure class="ds-photo-tile' + (selected ? " is-selected" : "") + '" data-select-path="' + esc(sample.path) + '">' +
+            '<div class="ds-photo-tile__media">' +
+              '<img src="' + esc(sample.url) + '" alt="样本 ' + esc(sample.path) + '" loading="lazy">' +
+              '<button class="ds-photo-tile__del" type="button" data-delete="' + esc(sample.path) + '" title="删除此样本" aria-label="删除样本 ' + esc(sample.path) + '">' + ico("trash", 12) + "</button>" +
+            "</div>" +
+            '<figcaption class="ds-photo-tile__meta">' +
+              '<span class="ds-photo-tile__cls">' + esc(cls) + "</span>" +
+              '<span class="ds-photo-tile__batch" title="' + esc(batch) + '">' + esc(batch) + "</span>" +
+            "</figcaption>" +
           "</figure>";
         }).join("");
-        if (samples.length > shown.length) {
-          thumbs.innerHTML += '<p class="field-hint">只显示前 ' + shown.length +
-            " 张（共 " + samples.length + " 张）。用类别筛选可以看全某一类。</p>";
+
+        if (list.length > shown.length) {
+          thumbs.innerHTML += '<p class="field-hint" style="grid-column:1 / -1">当前展示前 ' + shown.length + " 张（共 " + list.length + " 张），可使用类别或批次筛选缩小视图。</p>";
         }
+      }
+
+      function renderSampleInspector() {
+        var cur = state.current;
+        if (!cur || !cur.opened) {
+          sampleInspector.innerHTML =
+            '<div class="studio-section">' +
+              '<div class="studio-section__head"><span>样本与资产属性</span></div>' +
+              '<p class="field-hint">尚未打开数据集。打开后点击画廊中任意样本，即可查看高清预览、归属类别、采集批次与本地路径。</p>' +
+            "</div>";
+          return;
+        }
+
+        var selected = state.samples.find(function (s) { return s.path === state.selectedSamplePath; });
+        var html = "";
+        if (selected) {
+          html +=
+            '<div class="studio-section">' +
+              '<div class="studio-section__head">' +
+                "<span>选中样本预览</span>" +
+                '<button class="btn btn-danger btn-xs" type="button" id="ds-insp-delete" data-delete="' + esc(selected.path) + '">' + ico("trash", 12) + " 删除</button>" +
+              "</div>" +
+              '<div class="ds-preview-box"><img src="' + esc(selected.url) + '" alt="' + esc(selected.path) + '"></div>' +
+              '<div class="dev-param-list">' +
+                '<div class="dev-param-row"><span class="dev-param-row__k">所属类别</span><span class="dev-param-row__v">' + esc(selected.class || "—") + "</span></div>" +
+                '<div class="dev-param-row"><span class="dev-param-row__k">采集批次</span><span class="dev-param-row__v">' + esc(resolveBatchId(selected)) + "</span></div>" +
+                '<div class="dev-param-row"><span class="dev-param-row__k">相对路径</span><span class="dev-param-row__v" style="word-break:break-all;white-space:normal;text-align:right">' + esc(selected.path) + "</span></div>" +
+              "</div>" +
+            "</div>";
+        } else {
+          html +=
+            '<div class="studio-section">' +
+              '<div class="studio-section__head"><span>选中样本预览</span></div>' +
+              '<p class="field-hint">点击中央画廊中的任意图片查看原图详情与批次归属。</p>' +
+            "</div>";
+        }
+
+        var totalBatches = (cur.classes || []).reduce(function (acc, c) { return acc + (c.batches || 0); }, 0);
+        html +=
+          '<div class="studio-section">' +
+            '<div class="studio-section__head"><span>数据集资产统计</span></div>' +
+            '<div class="dev-param-list">' +
+              '<div class="dev-param-row"><span class="dev-param-row__k">数据集名称</span><span class="dev-param-row__v">' + esc(cur.name) + "</span></div>" +
+              '<div class="dev-param-row"><span class="dev-param-row__k">任务类型</span><span class="dev-param-row__v">图像分类（无框标注）</span></div>' +
+              '<div class="dev-param-row"><span class="dev-param-row__k">类别数 / 批次数</span><span class="dev-param-row__v">' + (cur.classes || []).length + " 类 · " + totalBatches + " 批</span></div>" +
+              '<div class="dev-param-row"><span class="dev-param-row__k">样本总数</span><span class="dev-param-row__v">' + (cur.total_samples || 0) + " 张</span></div>" +
+            "</div>" +
+            '<div class="dev-note-line mono" style="word-break:break-all">' + esc(cur.root || "") + "</div>" +
+          "</div>";
+
+        sampleInspector.innerHTML = html;
       }
 
       // ---- 设备状态 ----
       async function pollDevice() {
+        if (pollLocks.device || destroyed) return;
+        pollLocks.device = true;
         try {
           var status = await PVL.api("/api/device/status");
+          if (destroyed) return;
           if (!status.connected) {
             state.deviceConnected = false;
-            state.deviceReason = "尚未连接手机，请到实验台填写手机 IP。";
+            state.deviceReason = "尚未连接手机，请先在设备管理或视觉实验室连接旧手机。";
           } else if (status.state !== "Streaming") {
             state.deviceConnected = false;
-            state.deviceReason = "手机未在推流（" +
-              (status.state_label || status.state) + "）。";
+            state.deviceReason = "手机未在推流（" + (status.state_label || status.state) + "）。";
           } else if (status.frame_stale) {
             state.deviceConnected = false;
-            state.deviceReason = "已连接但当前没有新画面，请确认手机仍在推流。";
+            state.deviceReason = "已连接但当前无新帧，请确认手机 App 在前台推流。";
           } else {
             state.deviceConnected = true;
             state.deviceReason = "";
           }
-          devicePill.classList.remove("pill-neutral", "pill-success", "pill-warning",
-                                      "pill-danger", "pill-live");
-          devicePill.classList.add(state.deviceConnected ? "pill-live" : "pill-warning");
-          devicePillText.textContent = state.deviceConnected
-            ? "手机已连接 · 正在推流"
-            : "手机未就绪：" + state.deviceReason;
+          devicePill.classList.remove("pill-neutral", "pill-success", "pill-warning", "pill-danger", "pill-live");
+          devicePill.classList.add(state.deviceConnected ? "pill-live" : "pill-neutral");
+          devicePillText.textContent = state.deviceConnected ? "手机推流就绪" : "手机未连接（只读浏览）";
         } catch (error) {
+          if (destroyed) return;
           state.deviceConnected = false;
           state.deviceReason = "读取设备状态失败：" + PVL.describeError(error).message;
-          devicePill.classList.remove("pill-success", "pill-live");
+          devicePill.classList.remove("pill-live", "pill-success");
           devicePill.classList.add("pill-warning");
-          devicePillText.textContent = state.deviceReason;
+          devicePillText.textContent = "设备状态读取失败";
+        } finally {
+          pollLocks.device = false;
         }
         renderCaptureAvailability();
       }
@@ -772,25 +842,21 @@
         state.captureBusy = true;
         renderCaptureAvailability();
         try {
-          var result = await PVL.api("/api/datasets/capture/one", {
-            method: "POST", body: { class: className },
-          });
+          var result = await PVL.api("/api/datasets/capture/one", { method: "POST", body: { class: className } });
           state.current = result.dataset || state.current;
           capturedCount.textContent = String(result.captured);
           batchIdNode.textContent = result.batch_id || "—";
-          totalSamples.textContent = String(
-            state.current ? state.current.total_samples : "—");
+          totalSamples.textContent = String(state.current ? state.current.total_samples : "—");
           applyCurrentSnapshot();
-          // 连续采集中不重建缩略图网格（每帧重建会反复请求图片）；
-          // 单张采集时刷新一次，让用户立刻看到新样本。
           if (!state.capturing) {
             loadSamples();
             loadCheck();
+            logLine("ok", "dataset", "单次采集成功：" + className + " (" + (result.batch_id || "") + ")");
           }
         } catch (error) {
-          // 采集中断：toast 真实原因；连续采集立即停止，绝不假装继续。
           var info = PVL.describeError(error);
           PVL.toast("采集失败：" + info.message, "danger");
+          logLine("error", "dataset", "采集失败：" + info.message);
           if (state.capturing) {
             stopCaptureTimer(true);
             await stopBackendCapture();
@@ -807,8 +873,7 @@
         if (!(interval >= CAPTURE_INTERVAL_MIN && interval <= CAPTURE_INTERVAL_MAX)) {
           interval = CAPTURE_INTERVAL_DEFAULT;
           intervalInput.value = String(interval);
-          PVL.toast("采集间隔已重置为 " + interval + "ms（允许范围 " +
-            CAPTURE_INTERVAL_MIN + "–" + CAPTURE_INTERVAL_MAX + "ms）", "warning");
+          PVL.toast("采集间隔已重置为 " + interval + "ms", "warning");
         }
         state.captureTimer = setInterval(function () {
           if (destroyed || !state.capturing) return;
@@ -828,13 +893,10 @@
 
       async function stopBackendCapture() {
         try {
-          var data = await PVL.api("/api/datasets/capture/stop", {
-            method: "POST", body: {},
-          });
+          var data = await PVL.api("/api/datasets/capture/stop", { method: "POST", body: {} });
           state.current = data;
           applyCurrentSnapshot();
         } catch (error) {
-          // 后端可能已经不在采集态：不阻塞界面，只说清原因。
           PVL.toast("结束采集批次失败：" + PVL.describeError(error).message, "warning");
         }
       }
@@ -847,15 +909,14 @@
         }
         captureStartBtn.disabled = true;
         try {
-          var data = await PVL.api("/api/datasets/capture/start", {
-            method: "POST", body: { class: className },
-          });
+          var data = await PVL.api("/api/datasets/capture/start", { method: "POST", body: { class: className } });
           state.current = data;
           state.capturing = true;
           setCapturePill("采集中", "live");
           applyCurrentSnapshot();
           startCaptureTimer();
-          PVL.toast("开始连续采集：每“开始→停止”记为一个批次", "info");
+          logLine("info", "dataset", "开启连续采集批次：" + className);
+          PVL.toast("已开启连续采集批次", "info");
         } catch (error) {
           var info = PVL.describeError(error);
           PVL.toast("无法开始采集：" + info.message, "danger");
@@ -874,6 +935,7 @@
         loadCheck();
         loadSplitStatus();
         setCapturePill("未采集", "neutral");
+        logLine("ok", "dataset", "结束连续采集，本批次 " + saved + " 张");
         PVL.toast("已停止采集，本批次共 " + saved + " 张", "success");
       }
 
@@ -881,21 +943,17 @@
       async function loadCheck() {
         if (!state.current || !state.current.opened) {
           state.checkInfo = null;
-          checkResult.innerHTML = "";
+          checkResult.innerHTML = '<p class="field-hint">先打开数据集以运行体检。</p>';
           renderSteps();
           return;
         }
         try {
           state.checkInfo = await PVL.api("/api/datasets/check");
+          if (destroyed) return;
           renderCheck(state.checkInfo);
         } catch (error) {
-          var info = PVL.describeError(error);
-          checkResult.innerHTML =
-            '<div class="banner banner-danger"><div class="banner__content">' +
-            '<span class="banner__title">体检失败</span>' +
-            '<span class="banner__body">' + PVL.escapeHtml(info.message) +
-            (info.hint ? " " + PVL.escapeHtml(info.hint) : "") +
-            "</span></div></div>";
+          if (destroyed) return;
+          checkResult.innerHTML = '<div class="banner banner-danger"><strong>体检失败</strong><p>' + esc(PVL.describeError(error).message) + "</p></div>";
         }
         renderSteps();
       }
@@ -904,117 +962,91 @@
         var problems = info.problems || [];
         var warnings = info.warnings || [];
         var counts = info.class_counts || {};
-        var rows = "";
-        problems.forEach(function (item) {
-          rows += '<tr><td data-label="级别"><span class="badge badge-danger">问题</span></td>' +
-            '<td data-label="体检结论">' + PVL.escapeHtml(item) + "</td></tr>";
-        });
-        warnings.forEach(function (item) {
-          rows += '<tr><td data-label="级别"><span class="badge badge-warning">提醒</span></td>' +
-            '<td data-label="体检结论">' + PVL.escapeHtml(item) + "</td></tr>";
-        });
-        var html = '<div class="banner ' +
-          (problems.length ? "banner-danger" : "banner-success") + '">' +
-          '<div class="banner__content">' +
-          '<span class="banner__title">' +
-          (problems.length ? "有 " + problems.length + " 个阻断问题" : "体检通过") +
-          "</span>" +
-          '<span class="banner__body">' +
-          (problems.length
-            ? "处理完这些问题才能划分验证集。"
-            : "可以执行划分；划分只按批次切分，不会拆开相邻近似帧。") +
-          "</span></div></div>";
-        if (rows) {
-          html += '<div class="table-wrap"><table class="table table--stack">' +
-            "<thead><tr><th>级别</th><th>体检结论</th></tr></thead>" +
-            "<tbody>" + rows + "</tbody></table></div>";
+        var html = '<div class="banner ' + (problems.length ? "banner-danger" : "banner-success") + '">' +
+          "<strong>" + (problems.length ? ("存在 " + problems.length + " 项阻断问题") : "体检通过，可执行划分") + "</strong>" +
+          "<p>" + (problems.length ? "需先补齐阻断项，再划分训练/验证集。" : "数据集满足按批次切分条件。") + "</p></div>";
+
+        if (problems.length || warnings.length) {
+          html += '<div class="tr-check-list" style="margin-top:8px">';
+          problems.forEach(function (p) {
+            html += '<div class="tr-check-row"><span class="badge badge-danger">阻断</span><span>' + esc(p) + "</span></div>";
+          });
+          warnings.forEach(function (w) {
+            html += '<div class="tr-check-row"><span class="badge badge-warning">提醒</span><span>' + esc(w) + "</span></div>";
+          });
+          html += "</div>";
         }
-        var classLines = Object.keys(counts).map(function (name) {
-          return PVL.escapeHtml(name) + " " + PVL.escapeHtml(String(counts[name]));
-        }).join(" · ");
-        html += '<dl class="kv-list kv-list--rows">' +
-          "<dt>总样本</dt><dd>" + PVL.escapeHtml(String(info.total)) + "</dd>" +
-          "<dt>按类别</dt><dd>" + (classLines || "—") + "</dd>" +
-          "<dt>可否划分</dt><dd>" +
-          (info.ready ? "可以（无阻断问题）" : "暂不可以（见上方问题）") + "</dd></dl>";
+
+        var classLines = Object.keys(counts).map(function (n) { return esc(n) + " " + esc(String(counts[n])); }).join(" · ");
+        html += '<div class="dev-param-list" style="margin-top:8px">' +
+          '<div class="dev-param-row"><span class="dev-param-row__k">总样本数</span><span class="dev-param-row__v">' + esc(String(info.total)) + " 张</span></div>" +
+          '<div class="dev-param-row"><span class="dev-param-row__k">类别分布</span><span class="dev-param-row__v">' + (classLines || "—") + "</span></div>" +
+          '<div class="dev-param-row"><span class="dev-param-row__k">可否划分</span><span class="dev-param-row__v">' + (info.ready ? "可以" : "暂不可") + "</span></div>" +
+        "</div>";
         checkResult.innerHTML = html;
       }
 
       // ---- 划分 ----
-      function setTrainLink(enabled, reason) {
-        gotoTrain.classList.toggle("is-disabled", !enabled);
-        gotoTrain.setAttribute("aria-disabled", enabled ? "false" : "true");
-        gotoTrainReason.textContent = reason;
-      }
-
       async function loadSplitStatus() {
         if (!state.current || !state.current.opened) return;
         try {
           state.splitInfo = await PVL.api("/api/datasets/split");
+          if (destroyed) return;
           renderSplitStatus(state.splitInfo);
         } catch (error) {
+          if (destroyed) return;
           var info = PVL.describeError(error);
-          splitStatusText.textContent = "读取划分状态失败：" + info.message;
-          splitStatusBox.className = "banner banner-warning";
+          if (info.code === "method_not_allowed" || /POST/.test(info.message)) {
+            splitStatusText.textContent = "尚未读取到历史划分状态（后端 GET /api/datasets/split 路由顺序限制），可直接点击上方“执行按批次划分”生成 split.json。";
+          } else {
+            splitStatusText.textContent = "读取划分状态失败：" + info.message;
+          }
         }
         renderSteps();
       }
 
-      function renderSplitStatus(status) {
-        if (!status.exists) {
-          splitStatusText.textContent =
-            "还没有划分文件（split.json）。执行一次划分后，训练页才能读到验证集。";
-          splitStatusBox.className = "banner banner-warning";
-          splitResult.innerHTML = "";
-          setTrainLink(false, "先执行划分，再进入训练。");
-          return;
-        }
-        var problems = status.problems || [];
-        var warnings = status.warnings || [];
-        splitStatusText.textContent = "已存在划分文件：" + status.path +
-          "（seed " + status.seed + "，验证比例 " +
-          Math.round(status.val_ratio * 100) + "%）。";
-        splitStatusBox.className = problems.length
-          ? "banner banner-warning"
-          : "banner banner-success";
-        splitResult.innerHTML = renderSplitCounts({
-          train: status.train, val: status.val,
-          train_by_class: {}, val_by_class: {},
-          seed: status.seed, val_ratio: status.val_ratio,
-          problems: problems, warnings: warnings,
-        });
-        setTrainLink(true, "划分已就绪：训练页会读取这份 split.json。");
-      }
-
       function renderSplitCounts(result) {
+        var rows = "";
         var byClass = function (label, map) {
           var keys = Object.keys(map || {});
           if (!keys.length) return "";
-          return '<div class="kv-list kv-list--rows" style="margin-top:var(--space-3)">' +
-            "<dt>" + label + "按类别</dt><dd>" +
-            keys.map(function (name) {
-              return PVL.escapeHtml(name) + " " + PVL.escapeHtml(String(map[name]));
-            }).join(" · ") + "</dd></div>";
+          return '<div class="dev-param-row"><span class="dev-param-row__k">' + label + '</span><span class="dev-param-row__v">' +
+            keys.map(function (n) { return esc(n) + ":" + esc(String(map[n])); }).join(" · ") + "</span></div>";
         };
-        var html = '<div class="banner banner-success"><div class="banner__content">' +
-          '<span class="banner__title">训练 ' + PVL.escapeHtml(String(result.train)) +
-          " 张 / 验证 " + PVL.escapeHtml(String(result.val)) + " 张 · 按批次 · seed " +
-          PVL.escapeHtml(String(result.seed)) + "</span>" +
-          '<span class="banner__body">验证比例 ' +
-          Math.round(result.val_ratio * 100) + "%。同一批次的样本不会跨集合，" +
-          "因此数量通常不是精确比例，这是正常的。</span>" +
-          "</div></div>" +
-          byClass("训练", result.train_by_class) +
-          byClass("验证", result.val_by_class);
+        rows += '<div class="dev-param-list">' +
+          '<div class="dev-param-row"><span class="dev-param-row__k">训练集 / 验证集</span><span class="dev-param-row__v">' + esc(String(result.train)) + " / " + esc(String(result.val)) + " 张</span></div>" +
+          '<div class="dev-param-row"><span class="dev-param-row__k">比例 / 种子</span><span class="dev-param-row__v">' + Math.round(result.val_ratio * 100) + "% · seed " + esc(String(result.seed)) + "</span></div>" +
+          byClass("训练按类", result.train_by_class) +
+          byClass("验证按类", result.val_by_class) +
+        "</div>";
         (result.problems || []).forEach(function (item) {
-          html += '<div class="banner banner-danger"><div class="banner__content">' +
-            '<span class="banner__body">' + PVL.escapeHtml(item) + "</span></div></div>";
+          rows += '<div class="banner banner-danger" style="margin-top:6px"><p>' + esc(item) + "</p></div>";
         });
         (result.warnings || []).forEach(function (item) {
-          html += '<div class="banner banner-warning"><div class="banner__content">' +
-            '<span class="banner__body">' + PVL.escapeHtml(item) + "</span></div></div>";
+          rows += '<div class="banner banner-warning" style="margin-top:6px"><p>' + esc(item) + "</p></div>";
         });
-        return html;
+        return rows;
+      }
+
+      function renderSplitStatus(status) {
+        if (!status.exists) {
+          splitStatusText.textContent = "尚未生成 split.json：执行按批次划分后，模型训练页才能读取验证集。";
+          splitResult.innerHTML = "";
+          setTrainLink(false, "先完成划分，再进入训练。");
+          return;
+        }
+        splitStatusText.textContent = "已存在 split.json：" + status.path + "（seed " + status.seed + "，目标验证比例 " + Math.round(status.val_ratio * 100) + "%）。";
+        splitResult.innerHTML = renderSplitCounts({
+          train: status.train,
+          val: status.val,
+          train_by_class: {},
+          val_by_class: {},
+          seed: status.seed,
+          val_ratio: status.val_ratio,
+          problems: status.problems || [],
+          warnings: status.warnings || [],
+        });
+        setTrainLink(true, "划分已就绪：模型训练页将直接加载此 split.json。");
       }
 
       async function runSplit() {
@@ -1022,7 +1054,7 @@
         var ratio = parseFloat(ratioInput.value);
         var seed = parseInt(seedInput.value || "1234", 10);
         if (!(ratio > 0 && ratio < 1)) {
-          showError(splitError, "验证集比例必须在 0 和 1 之间，例如 0.2。");
+          showError(splitError, "验证集比例必须在 0 和 1 之间（如 0.2）。");
           ratioInput.focus();
           return;
         }
@@ -1034,17 +1066,13 @@
         splitRun.disabled = true;
         splitRun.textContent = "划分中…";
         try {
-          var result = await PVL.api("/api/datasets/split", {
-            method: "POST",
-            body: { val_ratio: ratio, seed: seed },
-          });
-          state.splitInfo = result;
+          var result = await PVL.api("/api/datasets/split", { method: "POST", body: { val_ratio: ratio, seed: seed } });
+          state.splitInfo = Object.assign({ exists: true }, result);
           splitResult.innerHTML = renderSplitCounts(result);
           splitStatusText.textContent = "划分文件已写入：" + result.split_path;
-          splitStatusBox.className = "banner banner-success";
-          setTrainLink(true, "划分已就绪：训练页会读取这份 split.json。");
-          PVL.toast("划分完成：训练 " + result.train + " 张 / 验证 " +
-            result.val + " 张", "success");
+          setTrainLink(true, "划分已就绪：模型训练页将直接加载此 split.json。");
+          logLine("ok", "dataset", "按批次划分完成：训练 " + result.train + " / 验证 " + result.val);
+          PVL.toast("划分完成：训练 " + result.train + " 张 / 验证 " + result.val + " 张", "success");
           renderSteps();
           loadCheck();
         } catch (error) {
@@ -1053,34 +1081,65 @@
           PVL.toast("划分失败：" + info.message, "danger");
         } finally {
           splitRun.disabled = !(state.current && state.current.opened);
-          splitRun.textContent = "执行划分";
+          splitRun.textContent = "执行按批次划分";
         }
       }
 
-      // ---- 事件 ----
+      // ---- 样本删除 ----
+      async function deleteSample(path) {
+        if (!path) return;
+        var ok = window.confirm("删除这张样本？\n" + path + "\n删除后无法从本页恢复。");
+        if (!ok) return;
+        try {
+          var data = await PVL.api("/api/datasets/samples/delete", { method: "POST", body: { path: path } });
+          state.current = data;
+          state.samples = state.samples.filter(function (item) { return item.path !== path; });
+          if (state.selectedSamplePath === path) state.selectedSamplePath = "";
+          PVL.toast("已删除 1 张样本", "info");
+          renderBatchPills();
+          renderThumbs();
+          renderSampleInspector();
+          applyCurrentSnapshot();
+          renderFilterOptions(state.current.classes || []);
+          loadCheck();
+        } catch (error) {
+          PVL.toast("删除失败：" + PVL.describeError(error).message, "danger");
+        }
+      }
+
+      // ---- 事件绑定 ----
+      toggleCreateBtn.addEventListener("click", function () {
+        createForm.hidden = !createForm.hidden;
+        if (!createForm.hidden) root.querySelector("#ds-new-name").focus();
+      });
+      cancelCreateBtn.addEventListener("click", function () {
+        createForm.hidden = true;
+        clearError(createError);
+      });
+
       createForm.addEventListener("submit", async function (event) {
         event.preventDefault();
         var name = root.querySelector("#ds-new-name").value.trim();
         var classes = root.querySelector("#ds-new-classes").value
-          .split(/[,，;；]/)
-          .map(function (item) { return item.trim(); })
-          .filter(Boolean);
+          .split(/[,，;；]/).map(function (s) { return s.trim(); }).filter(Boolean);
         if (!name) {
           showError(createError, "请填写数据集名称。");
           root.querySelector("#ds-new-name").focus();
           return;
         }
         clearError(createError);
-        root.querySelector("#ds-create-btn").disabled = true;
+        var btn = root.querySelector("#ds-create-btn");
+        btn.disabled = true;
         try {
-          var data = await PVL.api("/api/datasets/create", {
-            method: "POST", body: { name: name, classes: classes },
-          });
+          var data = await PVL.api("/api/datasets/create", { method: "POST", body: { name: name, classes: classes } });
           state.current = data;
           state.filterClass = "";
-          PVL.toast("已创建并打开数据集 " + (data.name || name), "success");
+          state.filterBatch = "";
+          state.selectedSamplePath = "";
+          createForm.hidden = true;
           root.querySelector("#ds-new-name").value = "";
           root.querySelector("#ds-new-classes").value = "";
+          PVL.toast("已创建并打开数据集 " + (data.name || name), "success");
           await loadDatasets();
           renderCurrent();
           loadSplitStatus();
@@ -1088,29 +1147,27 @@
           var info = PVL.describeError(error);
           showError(createError, "创建失败：" + info.message, info.hint);
         } finally {
-          root.querySelector("#ds-create-btn").disabled = false;
+          btn.disabled = false;
         }
       });
 
       listBox.addEventListener("click", async function (event) {
-        var button = event.target.closest("[data-open]");
-        if (!button || button.disabled) return;
-        var item = button.closest("[data-root]");
-        var openRoot = item ? item.getAttribute("data-root") : "";
-        if (!openRoot) return;
+        var btn = event.target.closest("[data-open]");
+        if (!btn) return;
+        var openRoot = btn.getAttribute("data-open");
+        if (!openRoot || (state.current && state.current.opened && state.current.root === openRoot)) return;
         try {
-          var data = await PVL.api("/api/datasets/open", {
-            method: "POST", body: { root: openRoot },
-          });
+          var data = await PVL.api("/api/datasets/open", { method: "POST", body: { root: openRoot } });
           state.current = data;
           state.filterClass = "";
-          PVL.toast("已打开数据集 " + (data.name || ""), "success");
+          state.filterBatch = "";
+          state.selectedSamplePath = "";
+          PVL.toast("已切换至数据集 " + (data.name || ""), "success");
           await loadDatasets();
           renderCurrent();
           loadSplitStatus();
         } catch (error) {
-          var info = PVL.describeError(error);
-          showError(createError, "打开失败：" + info.message, info.hint);
+          PVL.toast("打开失败：" + PVL.describeError(error).message, "danger");
         }
       });
 
@@ -1122,9 +1179,7 @@
           return;
         }
         try {
-          var data = await PVL.api("/api/datasets/classes/add", {
-            method: "POST", body: { name: name },
-          });
+          var data = await PVL.api("/api/datasets/classes/add", { method: "POST", body: { name: name } });
           state.current = data;
           addClassInput.value = "";
           PVL.toast("已添加类别 " + name, "success");
@@ -1134,22 +1189,29 @@
         }
       });
 
+      addClassInput.addEventListener("keydown", function (ev) {
+        if (ev.key === "Enter") {
+          ev.preventDefault();
+          addClassBtn.click();
+        }
+      });
+
       classList.addEventListener("click", async function (event) {
         var renameBtn = event.target.closest("[data-rename]");
         var removeBtn = event.target.closest("[data-remove]");
+        var selectBtn = event.target.closest("[data-filter-class]");
+
         if (renameBtn) {
           var oldName = renameBtn.getAttribute("data-rename");
-          var answer = window.prompt("把类别 “" + oldName + "” 重命名为：", oldName);
+          var answer = window.prompt("将类别 “" + oldName + "” 重命名为：", oldName);
           if (answer === null) return;
           var nextName = answer.trim();
           if (!nextName || nextName === oldName) return;
           try {
-            var data = await PVL.api("/api/datasets/classes/rename", {
-              method: "POST", body: { name: oldName, new_name: nextName },
-            });
+            var data = await PVL.api("/api/datasets/classes/rename", { method: "POST", body: { name: oldName, new_name: nextName } });
             state.current = data;
-            PVL.toast("已重命名为 " + nextName, "success");
             if (state.filterClass === oldName) state.filterClass = nextName;
+            PVL.toast("已重命名为 " + nextName, "success");
             renderCurrent();
           } catch (error) {
             PVL.toast("重命名失败：" + PVL.describeError(error).message, "danger");
@@ -1158,65 +1220,88 @@
         }
         if (removeBtn) {
           var name = removeBtn.getAttribute("data-remove");
-          var ok = window.confirm(
-            "删除类别 “" + name + "”？\n" +
-            "该类别下已采集的图片会一起从数据集移除，且无法从本页恢复。");
+          var ok = window.confirm("删除类别 “" + name + "”？\n该类别下已采集的图片将一并移除且不可恢复。");
           if (!ok) return;
           try {
-            var removed = await PVL.api("/api/datasets/classes/remove", {
-              method: "POST", body: { name: name },
-            });
+            var removed = await PVL.api("/api/datasets/classes/remove", { method: "POST", body: { name: name } });
             state.current = removed;
-            if (state.filterClass === name) {
-              state.filterClass = "";
-            }
+            if (state.filterClass === name) state.filterClass = "";
             PVL.toast("已删除类别 " + name, "info");
             renderCurrent();
           } catch (error) {
             PVL.toast("删除类别失败：" + PVL.describeError(error).message, "danger");
           }
+          return;
         }
+        if (selectBtn) {
+          var cls = selectBtn.getAttribute("data-filter-class");
+          state.filterClass = (state.filterClass === cls) ? "" : cls;
+          state.filterBatch = "";
+          filterSelect.value = state.filterClass;
+          renderClassList((state.current && state.current.classes) || [], captureClass.value);
+          loadSamples();
+        }
+      });
+
+      batchPills.addEventListener("click", function (event) {
+        var pill = event.target.closest("[data-batch]");
+        if (!pill) return;
+        state.filterBatch = pill.getAttribute("data-batch") || "";
+        renderBatchPills();
+        renderThumbs();
       });
 
       filterSelect.addEventListener("change", function () {
         state.filterClass = filterSelect.value;
+        state.filterBatch = "";
+        renderClassList((state.current && state.current.classes) || [], captureClass.value);
         loadSamples();
       });
 
-      thumbs.addEventListener("click", async function (event) {
-        var button = event.target.closest("[data-delete]");
-        if (!button) return;
-        var path = button.getAttribute("data-delete");
-        var ok = window.confirm("删除这张样本？\n" + path +
-          "\n删除后无法从本页恢复。");
-        if (!ok) return;
-        try {
-          var data = await PVL.api("/api/datasets/samples/delete", {
-            method: "POST", body: { path: path },
-          });
-          state.current = data;
-          PVL.toast("已删除 1 张样本", "info");
-          state.samples = state.samples.filter(function (item) {
-            return item.path !== path;
-          });
+      densityNormal.addEventListener("click", function () {
+        thumbs.classList.remove("is-compact");
+        densityNormal.classList.add("is-active");
+        densityNormal.setAttribute("aria-pressed", "true");
+        densityCompact.classList.remove("is-active");
+        densityCompact.setAttribute("aria-pressed", "false");
+      });
+
+      densityCompact.addEventListener("click", function () {
+        thumbs.classList.add("is-compact");
+        densityCompact.classList.add("is-active");
+        densityCompact.setAttribute("aria-pressed", "true");
+        densityNormal.classList.remove("is-active");
+        densityNormal.setAttribute("aria-pressed", "false");
+      });
+
+      thumbs.addEventListener("click", function (event) {
+        var delBtn = event.target.closest("[data-delete]");
+        if (delBtn) {
+          event.stopPropagation();
+          deleteSample(delBtn.getAttribute("data-delete"));
+          return;
+        }
+        var tile = event.target.closest("[data-select-path]");
+        if (tile) {
+          state.selectedSamplePath = tile.getAttribute("data-select-path") || "";
           renderThumbs();
-          applyCurrentSnapshot();
-          renderFilterOptions(state.current.classes || []);
-          loadCheck();
-        } catch (error) {
-          PVL.toast("删除失败：" + PVL.describeError(error).message, "danger");
+          renderSampleInspector();
+          switchTab("inspect");
         }
       });
 
+      sampleInspector.addEventListener("click", function (event) {
+        var delBtn = event.target.closest("[data-delete]");
+        if (delBtn) deleteSample(delBtn.getAttribute("data-delete"));
+      });
+
       captureClass.addEventListener("change", function () {
-        var current = state.current;
-        if (!current || !current.opened) return;
+        var cur = state.current;
+        if (!cur || !cur.opened) return;
         var selected = captureClass.value;
         var display = selected;
-        (current.classes || []).forEach(function (item) {
-          if (item.name === selected) display = item.display_name;
-        });
-        captureTarget.textContent = "正在存入 " + current.name + " → " + display;
+        (cur.classes || []).forEach(function (item) { if (item.name === selected) display = item.display_name; });
+        captureTarget.textContent = "正在存入：" + cur.name + " → " + display;
       });
 
       captureOneBtn.addEventListener("click", function () { captureOnce(); });
@@ -1225,33 +1310,27 @@
       checkRefresh.addEventListener("click", function () { loadCheck(); });
       splitRun.addEventListener("click", function () { runSplit(); });
 
-      // ---- 启动 ----
+      // ---- 启动：先加载列表与当前打开数据集；若当前未打开但本机有数据集，保留诚实状态不越权打开 ----
       renderCaptureAvailability();
       renderSteps();
+      renderSampleInspector();
       loadDatasets();
       loadCurrent(false);
       pollDevice();
+
       timers.device = setInterval(pollDevice, DEVICE_POLL_MS);
       timers.current = setInterval(function () {
-        if (!destroyed && state.current && state.current.opened) {
-          loadCurrent(true);
-        }
+        if (!destroyed && state.current && state.current.opened) loadCurrent(true);
       }, CURRENT_POLL_MS);
 
-      // ---- 清理 ----
       return function cleanup() {
         destroyed = true;
-        if (state.captureTimer) {
-          clearInterval(state.captureTimer);
-          state.captureTimer = null;
-        }
+        if (state.captureTimer) { clearInterval(state.captureTimer); state.captureTimer = null; }
         if (timers.current) { clearInterval(timers.current); timers.current = null; }
         if (timers.device) { clearInterval(timers.device); timers.device = null; }
         state.capturing = false;
-        // 连续采集中离开页面：通知后端结束当前批次（已存图片保留，不删除）。
         if (state.current && state.current.opened && state.current.capturing) {
-          PVL.api("/api/datasets/capture/stop", { method: "POST", body: {} })
-            .catch(function () { /* 后端可能已自行结束，不影响清理 */ });
+          PVL.api("/api/datasets/capture/stop", { method: "POST", body: {} }).catch(function () {});
         }
       };
     },

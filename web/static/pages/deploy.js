@@ -1,315 +1,393 @@
 /**
- * PhoneVision Lab Web — 手机部署与推理（操作指南页）。
+ * RePhone AI — 端侧部署与推理（Phase 4：Apple Xcode 设备与模型生命周期风格）
  *
- * 这一页刻意**不做自动部署**：
- *   - 没有可靠的"网页 → 手机"模型传输接口（手机 App 不接收网页推送，
- *     浏览器也无法直接写手机存储）；
- *   - 因此任何"一键部署成功"的按钮都是伪造的。
- * 本页只做三件真实的事：
- *   1. 读出最近一次训练的真实产物（GET /api/train/last-run），有就显示真实文件名与路径；
- *   2. 讲清"导出 → 传到手机 → App 导入 → 本机推理"每一步该做什么、在哪一端做；
- *   3. 给出手动导入的常见问题排查表，让失败有下一步。
- *
- * 诚实边界：
- *   - 未导出时明确写"尚未导出"，并给跳到 #/train 的按钮，不显示任何示例模型包；
- *   - 只有 export_result.package_path 是真实路径时才启用"复制模型包路径"；
- *   - 导入、推理、预测结果全部发生在手机端，网页端只做说明与对照。
+ * 核心原则（诚实边界）：
+ *   - 建立清晰的 6 阶段生命周期，严格区分：
+ *       1. 模型训练成功  2. TFLite 导出成功  3. 一致性验证通过
+ *       4. 已传输至手机  5. 手机已加载模型   6. 手机实际推理成功
+ *   - 前三项读取真实 /api/train/last-run；后三项发生在手机端且无回执通道，
+ *     明确标示“待手动完成 / 无网页回执”，绝不显示为已完成，也不提供虚假“一键部署”按钮。
  */
-window.PVL_PAGES = window.PVL_PAGES || {};
+(function () {
+  "use strict";
 
-window.PVL_PAGES.deploy = {
-  render: async function (root) {
-    let disposed = false;
+  function ico(name, size) {
+    return (window.PVL && PVL.icon) ? PVL.icon(name, size || 14) : "";
+  }
 
-    function copyText(text, okMessage) {
-      if (!text) {
-        PVL.toast("没有可复制的内容", "warning");
-        return;
-      }
-      const done = function () { PVL.toast(okMessage || "已复制", "success"); };
-      const failed = function () {
-        PVL.toast("浏览器不允许自动复制，请手动选中复制", "warning");
-      };
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(done, failed);
-        return;
-      }
-      try {
-        const area = document.createElement("textarea");
-        area.value = text;
-        area.setAttribute("readonly", "");
-        area.style.position = "fixed";
-        area.style.opacity = "0";
-        document.body.appendChild(area);
-        area.select();
-        document.execCommand("copy");
-        area.remove();
-        done();
-      } catch (error) {
-        failed();
-      }
+  function bp(kind, tone) {
+    return (window.PVL && PVL.blueprint) ? PVL.blueprint(kind, tone) : "";
+  }
+
+  function wfBar() {
+    return (window.PVL && PVL.workflowBar) ? PVL.workflowBar("deploy") : "";
+  }
+
+  function copySafe(text, msg) {
+    if (window.PVL && PVL.copyText) {
+      PVL.copyText(text, msg);
+      return;
     }
+    PVL.toast("当前环境不支持自动复制", "warning");
+  }
 
-    root.appendChild(PVL.el(
-      '<section class="page-head">' +
-        "<h1>手机部署与推理</h1>" +
-        '<p class="page-lede">' +
-          "把训练好的模型包放进旧手机，让它在本地离线推理。这条链路跨两台设备，" +
-          "网页端只提供操作指南与真实产物路径，手机上的导入与推理需要你手动完成。" +
-        "</p>" +
-      "</section>"
-    ));
+  function formatBytes(bytes) {
+    if (bytes === null || bytes === undefined || !isFinite(Number(bytes))) return null;
+    var n = Number(bytes);
+    if (n < 1024) return n + " B";
+    if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+    return (n / (1024 * 1024)).toFixed(2) + " MB";
+  }
 
-    root.appendChild(PVL.el(
-      '<div class="banner banner-warning">' +
-        "<strong>完整流程尚未在真实手机上完成全面验收</strong>" +
-        "<p>协议、固件与模型包格式已经实现并通过一致性校验，但“网页导出 → 传到手机 → App 导入 → 推理”" +
-        "这条完整链路还没有在足够多的真实机型上逐台验证。</p>" +
-        "<p>因此本页只提供操作指南与产物路径，不提供“一键部署到手机”，也不会显示任何未经真实验证的成功状态。</p>" +
-      "</div>"
-    ));
+  window.PVL_PAGES = window.PVL_PAGES || {};
 
-    // ---- 产物状态卡（真实数据） ----
-    const artifactCard = PVL.el(
-      '<section class="card">' +
-        '<div class="card-header">' +
-          '<h2 class="card-title">模型包产物</h2>' +
-          '<span id="deploy-artifact-badge"></span>' +
-        "</div>" +
-        '<div class="card-body" id="deploy-artifact-body">' +
-          '<div class="skeleton skeleton-block"></div>' +
-        "</div>" +
-      "</section>"
-    );
-    root.appendChild(artifactCard);
+  window.PVL_PAGES.deploy = {
+    render: async function (root) {
+      var esc = PVL.escapeHtml;
+      var disposed = false;
 
-    // ---- 步骤清单 ----
-    const stepsCard = PVL.el(
-      '<section class="card">' +
-        '<div class="card-header"><h2 class="card-title">完整操作步骤</h2></div>' +
-        '<div class="card-body">' +
-          '<ol class="step-list" id="deploy-steps"></ol>' +
-        "</div>" +
-      "</section>"
-    );
-    root.appendChild(stepsCard);
+      root.innerHTML =
+        '<div style="display:flex;flex-direction:column;min-height:100%">' +
+          wfBar() +
+          '<div class="wb-page">' +
 
-    // ---- 能力边界卡 ----
-    root.appendChild(PVL.el(
-      '<section class="card">' +
-        '<div class="card-header"><h2 class="card-title">能力边界（哪些做不到，为什么）</h2></div>' +
-        '<div class="card-body">' +
-          '<table class="table">' +
-            "<thead><tr><th>能力</th><th>状态</th><th>真实说明</th></tr></thead><tbody>" +
-            "<tr><td>网页端推送模型到手机</td>" +
-              '<td><span class="badge badge-danger">做不到</span></td>' +
-              "<td>没有可靠的自动传输接口：手机 App 不接收网页推送，浏览器也不能直接写手机存储。" +
-              "模型包需要你手动用数据线、文件传输工具或 adb 拷过去。</td></tr>" +
-            "<tr><td>手机本机推理</td>" +
-              '<td><span class="badge badge-warning">Android 端实现</span></td>' +
-              "<td>在 Android App 里用 TFLite 运行，默认仅使用 CPU。NNAPI / GPU 委派需要逐台真机验证，" +
-              "未验证前不启用，也不声称支持。</td></tr>" +
-            "<tr><td>推理联网依赖</td>" +
-              '<td><span class="badge badge-success">完全离线</span></td>' +
-              "<td>模型导入后推理完全在本机完成，不依赖电脑、不依赖网络。需要联网的只有向控制器发命令那一段。</td></tr>" +
-            "<tr><td>网页端查看推理结果</td>" +
-              '<td><span class="badge badge-danger">做不到</span></td>' +
-              "<td>预测类别与置信度显示在手机 App 屏幕上。手机端尚未向电脑上报推理数据，" +
-              "因此性能分析页对应字段显示“未采集”。</td></tr>" +
-            "</tbody>" +
-          "</table>" +
-        "</div>" +
-      "</section>"
-    ));
+            // ---- 顶部工作区头 ---- //
+            '<header class="wb-header">' +
+              '<div class="wb-header__left">' +
+                '<h1 class="wb-header__title">端侧部署与离线推理</h1>' +
+                '<div class="wb-header__meta">' +
+                  "<span>模型格式：.pvlmodel.zip（TFLite float16）</span>" +
+                  '<span class="wb-header__sep">·</span>' +
+                  "<span>部署方式：手动拷贝至 Android 旧手机导入</span>" +
+                  '<span class="wb-header__sep">·</span>' +
+                  "<span>推理位置：手机本机完全离线运行</span>" +
+                "</div>" +
+              "</div>" +
+              '<div class="wb-header__actions">' +
+                '<a class="btn btn-secondary btn-sm" href="#/train">' + ico("cpu", 13) + " 返回模型训练</a>" +
+                '<a class="btn btn-secondary btn-sm" href="#/hardware">' + ico("plug", 13) + " 硬件联动</a>" +
+              "</div>" +
+            "</header>" +
 
-    // ---- 常见问题表 ----
-    root.appendChild(PVL.el(
-      '<section class="card">' +
-        '<div class="card-header"><h2 class="card-title">手动导入的常见问题</h2></div>' +
-        '<div class="card-body">' +
-          '<table class="table">' +
-            "<thead><tr><th>现象</th><th>排查方向</th></tr></thead><tbody>" +
-            "<tr><td>导入被拒</td><td>App 会给出被拒原因，按原因逐项核对：" +
-              "① 模型包格式版本是否被当前 App 支持；② 输入尺寸是否与模型声明一致；" +
-              "③ 颜色顺序（RGB / BGR）是否匹配；④ 归一化规则（unit / imagenet / raw）是否一致；" +
-              "⑤ 必需文件是否齐全（model.tflite / manifest.json / labels.json）。" +
-              "同时确认文件没有被改名或解压——必须是原始的 .pvlmodel.zip。</td></tr>" +
-            "<tr><td>预测不准</td><td>先确认导入的模型包就是最近一次训练导出的那个；" +
-              "检查拍摄时的光照、角度、距离与训练数据是否一致；" +
-              "若怀疑预处理流程与训练时不同，重新训练并导出，再用新包验证。</td></tr>" +
-            "<tr><td>手机无反应 / 不显示预测</td><td>确认 App 已获得相机权限；" +
-              "确认摄像头没有被其他应用占用；旧手机性能过低时可以降低采集帧率或换更小的输入尺寸重训；" +
-              "若完全没画面，回到<a href=\"#/lab\">实验台</a>确认推流与链路是否正常。</td></tr>" +
-            "<tr><td>导入后崩溃</td><td>确认手机 ABI 在支持列表内（arm64-v8a / armeabi-v7a / x86 / x86_64），" +
-              "并确认 Android 版本 ≥ 21。</td></tr>" +
-            "</tbody>" +
-          "</table>" +
-        "</div>" +
-      "</section>"
-    ));
+            // ---- 6 阶段诚实生命周期流水线 ---- //
+            '<section class="stack stack--sm" aria-label="模型端侧生命周期">' +
+              '<div class="row row--between">' +
+                '<span class="studio-section__head">模型端侧生命周期（严格区分主机阶段与手机端无回执阶段）</span>' +
+                '<span class="badge badge-warning">无远程推送通道 · 需手动导入</span>' +
+              "</div>" +
+              '<div class="dp-lifecycle" id="dp-lifecycle"></div>' +
+            "</section>" +
 
-    const artifactBadge = artifactCard.querySelector("#deploy-artifact-badge");
-    const artifactBody = artifactCard.querySelector("#deploy-artifact-body");
-    const stepsEl = stepsCard.querySelector("#deploy-steps");
+            // ---- 双栏内容区：左产物/步骤/排查 ｜ 右目标设备与能力边界 ---- //
+            '<div class="wb-grid">' +
+              '<div class="wb-main">' +
 
-    // ------------------------------------------------------------------
-    // 读取最近一次训练的真实产物
-    // ------------------------------------------------------------------
+                // 1. 模型产物检查器
+                '<section class="ws-section">' +
+                  '<div class="ws-section-head">' +
+                    '<span class="ws-section-head__title">' + ico("packageBox", 13) + " 模型包产物与一致性规格</span>" +
+                    '<span id="dp-artifact-badge"><span class="badge badge-neutral">读取中…</span></span>' +
+                  "</div>" +
+                  '<div id="dp-artifact-body"><div class="ws-empty-row"><span>正在读取最近一次训练产物…</span></div></div>' +
+                "</section>" +
 
-    function renderArtifact(lastRun, loadError) {
-      if (loadError) {
-        artifactBadge.innerHTML = '<span class="badge badge-danger">读取失败</span>';
-        artifactBody.innerHTML =
-          '<div class="banner banner-danger"><strong>无法读取训练产物</strong>' +
-          "<p>" + PVL.escapeHtml(loadError) + "</p>" +
-          "<p>请确认本地服务正在运行，然后刷新页面。</p></div>";
-        return;
-      }
+                // 2. 5 步手动部署流程
+                '<section class="ws-section">' +
+                  '<div class="ws-section-head">' +
+                    '<span class="ws-section-head__title">' + ico("download", 13) + " 端侧导入与运行验证清单</span>" +
+                    '<span class="field-hint">跨主机与旧手机两台设备</span>' +
+                  "</div>" +
+                  '<ol class="dp-step-list" id="dp-steps"></ol>' +
+                "</section>" +
 
-      const exportState = (lastRun && lastRun.export_state) || "idle";
-      const result = (lastRun && lastRun.export_result) || null;
-      const packagePath = (result && result.package_path) || "";
-      const packageName = packagePath ? packagePath.replace(/\\/g, "/").split("/").pop() : "";
+                // 3. 常见问题排查
+                '<section class="ws-section">' +
+                  '<div class="ws-section-head">' +
+                    '<span class="ws-section-head__title">' + ico("alertTriangle", 13) + " 手动导入与推理排查</span>" +
+                  "</div>" +
+                  '<div class="doc-surface">' +
+                    '<table class="table">' +
+                      "<thead><tr><th style=\"width:140px\">现象</th><th>核对方向与处理</th></tr></thead><tbody>" +
+                      "<tr><td><strong>导入被拒</strong></td><td>按手机 App 给出的原因逐项核对：① 模型包格式版本；② 输入尺寸与形状；③ 颜色顺序（RGB/BGR）；④ 归一化规则（raw/unit/imagenet）；⑤ 必需文件完整（model.tflite / manifest.json / labels.json）。切勿改名或解压 .pvlmodel.zip。</td></tr>" +
+                      "<tr><td><strong>预测偏差大</strong></td><td>确认导入的是最新导出的模型包；检查拍摄光照、角度与训练批次是否一致；必要时补充多角度批次后重新训练并导出。</td></tr>" +
+                      "<tr><td><strong>无画面 / 无预测</strong></td><td>确认手机已授予相机权限且摄像头未被占用；低算力旧机可改用 160×160 输入尺寸重训。</td></tr>" +
+                      "<tr><td><strong>导入后闪退</strong></td><td>确认目标机型 ABI 在支持范围（arm64-v8a / armeabi-v7a / x86 / x86_64）且系统为 Android 5.0+（API 21+）。</td></tr>" +
+                      "</tbody>" +
+                    "</table>" +
+                  "</div>" +
+                "</section>" +
 
-      if (exportState !== "done" || !packagePath) {
-        artifactBadge.innerHTML = '<span class="badge badge-neutral">尚未导出</span>';
-        let detail = '<p>还没有可用的模型包。</p>';
-        if (exportState === "running") {
-          detail = "<p>导出正在进行中，完成后这里会显示真实文件路径。</p>";
-        } else if (exportState === "error") {
-          detail =
-            "<p>最近一次导出失败，没有产出模型包。</p>" +
-            "<p>原因：" + PVL.escapeHtml(
-              (result && result.error) || "后端未返回具体原因") + "</p>";
-        } else if (lastRun && lastRun.state === "running") {
-          detail = "<p>训练正在进行中，训练成功完成后才能导出。</p>";
-        }
-        artifactBody.innerHTML =
-          '<div class="banner banner-warning"><strong>尚未导出模型包</strong>' +
-          detail +
-          '<div class="banner-actions">' +
-          '<a class="btn btn-primary btn-sm" href="#/train">去模型训练页导出</a>' +
-          "</div></div>";
-        return;
-      }
+              "</div>" +
 
-      artifactBadge.innerHTML = '<span class="badge badge-success">已导出</span>';
-      const consistency = result.consistency || {};
-      const manifest = result.manifest || {};
-      const modelInfo = manifest.model || {};
-      const inputInfo = modelInfo.input || {};
-      const preprocess = manifest.preprocess || {};
+              // ---- 右侧边栏：目标 Android 设备与诚实能力边界 ---- //
+              '<aside class="wb-aside" aria-label="目标设备与能力边界">' +
 
-      artifactBody.innerHTML =
-        '<ul class="kv-list">' +
-        "<li><span>文件名</span><span class=\"mono\">" + PVL.escapeHtml(packageName) + "</span></li>" +
-        "<li><span>完整路径</span><span class=\"mono\">" + PVL.escapeHtml(packagePath) + "</span></li>" +
-        "<li><span>数据集</span><span>" + PVL.escapeHtml(
-          (lastRun && lastRun.dataset_name) || "未记录") + "</span></li>" +
-        "<li><span>输入尺寸</span><span>" + PVL.escapeHtml(
-          String(inputInfo.shape ? inputInfo.shape.join(" × ") : (preprocess.input_size || "未记录"))) +
-        "</span></li>" +
-        "<li><span>颜色顺序 / 归一化</span><span>" + PVL.escapeHtml(
-          (inputInfo.color_order || preprocess.color_order || "未记录") + " / " +
-          (preprocess.normalization || "未记录")) + "</span></li>" +
-        "<li><span>类别数</span><span>" + PVL.escapeHtml(
-          String((manifest.labels && manifest.labels.count) || "未记录")) + "</span></li>" +
-        "<li><span>一致性校验</span><span>" +
-        (consistency.passed
-          ? '<span class="badge badge-success">通过</span>'
-          : '<span class="badge badge-danger">未通过</span>') +
-        "（最大绝对误差 " + PVL.metricValue(consistency.max_abs_error, "", "未采集") +
-        "，Top-1 一致率 " + PVL.metricValue(consistency.top1_agreement, "", "未采集") +
-        "）</span></li>" +
-        "</ul>" +
-        '<div class="banner-actions">' +
-        '<button class="btn btn-secondary btn-sm" type="button" id="deploy-copy-path">复制模型包路径</button>' +
-        '<a class="btn btn-ghost btn-sm" href="#/train">回到模型训练页</a>' +
+                '<section class="wb-aside-block">' +
+                  '<div class="wb-aside-block__head">' +
+                    '<h2 class="wb-aside-block__title">目标端侧设备</h2>' +
+                    '<span id="dp-device-badge"><span class="badge badge-neutral">检测中</span></span>' +
+                  "</div>" +
+                  '<div id="dp-device-box"></div>' +
+                "</section>" +
+
+                '<section class="wb-aside-block">' +
+                  '<div class="wb-aside-block__head">' +
+                    '<h2 class="wb-aside-block__title">诚实能力边界</h2>' +
+                  "</div>" +
+                  '<div class="dev-param-list">' +
+                    '<div class="dev-param-row"><span class="dev-param-row__k">网页推送模型至手机</span><span class="dev-param-row__v"><span class="badge badge-danger">不支持</span></span></div>' +
+                    '<div class="dev-param-row"><span class="dev-param-row__k">手机端离线推理</span><span class="dev-param-row__v"><span class="badge badge-warning">Android 端实现</span></span></div>' +
+                    '<div class="dev-param-row"><span class="dev-param-row__k">推理断网可用</span><span class="dev-param-row__v"><span class="badge badge-success">完全离线</span></span></div>' +
+                    '<div class="dev-param-row"><span class="dev-param-row__k">网页回传推理结果</span><span class="dev-param-row__v"><span class="badge badge-neutral">未接入</span></span></div>' +
+                  "</div>" +
+                  '<div class="dev-note-line" style="margin-top:8px">完整跨设备链路尚未在大量真机上逐台验收。本页仅展示真实本地产物与标准操作路径，绝不伪造部署成功回执。</div>' +
+                "</section>" +
+
+              "</aside>" +
+            "</div>" +
+
+          "</div>" +
         "</div>";
 
-      const copyBtn = artifactBody.querySelector("#deploy-copy-path");
-      if (copyBtn) {
-        copyBtn.addEventListener("click", function () {
-          copyText(packagePath, "模型包路径已复制");
-        });
+      var lifecycleEl = root.querySelector("#dp-lifecycle");
+      var artifactBadge = root.querySelector("#dp-artifact-badge");
+      var artifactBody = root.querySelector("#dp-artifact-body");
+      var stepsEl = root.querySelector("#dp-steps");
+      var deviceBadge = root.querySelector("#dp-device-badge");
+      var deviceBox = root.querySelector("#dp-device-box");
+
+      function renderLifecycle(lastRun) {
+        var trainState = (lastRun && lastRun.state) || "idle";
+        var exportState = (lastRun && lastRun.export_state) || "idle";
+        var res = (lastRun && lastRun.export_result) || null;
+        var pkgPath = (res && res.package_path) || "";
+        var consistency = (res && res.consistency) || null;
+
+        var trained = trainState === "done";
+        var exported = exportState === "done" && Boolean(pkgPath);
+        var verified = Boolean(exported && consistency && consistency.passed);
+        var verifyFailed = Boolean(exportState === "error" || (consistency && consistency.passed === false));
+
+        var stages = [
+          {
+            num: "01",
+            title: "模型训练成功",
+            cls: trained ? "is-done" : (trainState === "error" ? "is-error" : ""),
+            state: trained ? "已完成（本地主机）" : (trainState === "running" ? "训练进行中" : (trainState === "error" ? "最近训练失败" : "尚未完成训练")),
+          },
+          {
+            num: "02",
+            title: "TFLite 导出成功",
+            cls: exported ? "is-done" : (exportState === "error" ? "is-error" : ""),
+            state: exported ? "已生成 .pvlmodel.zip" : (exportState === "running" ? "导出转换中…" : (exportState === "error" ? "导出失败" : "尚未导出")),
+          },
+          {
+            num: "03",
+            title: "一致性验证成功",
+            cls: verified ? "is-done" : (verifyFailed ? "is-error" : ""),
+            state: verified ? "误差与 Top-1 通过" : (verifyFailed ? "校验未通过（已拒绝）" : "等待导出校验"),
+          },
+          {
+            num: "04",
+            title: "已传输至手机",
+            cls: "is-manual",
+            state: "需手动拷贝 · 无网页回执",
+          },
+          {
+            num: "05",
+            title: "手机已加载模型",
+            cls: "is-manual",
+            state: "手机 App 导入 · 无回执",
+          },
+          {
+            num: "06",
+            title: "手机实际推理成功",
+            cls: "is-manual",
+            state: "手机屏幕目视确认 · 未上报",
+          },
+        ];
+
+        lifecycleEl.innerHTML = stages.map(function (st) {
+          return '<div class="dp-stage ' + st.cls + '">' +
+            '<span class="dp-stage__num"><span>' + st.num + "</span>" +
+              (st.cls === "is-done" ? ico("check", 12) : "") +
+            "</span>" +
+            '<span class="dp-stage__title">' + esc(st.title) + "</span>" +
+            '<span class="dp-stage__state">' + esc(st.state) + "</span>" +
+          "</div>";
+        }).join("");
       }
-    }
 
-    function renderSteps(lastRun) {
-      const exportState = (lastRun && lastRun.export_state) || "idle";
-      const result = (lastRun && lastRun.export_result) || null;
-      const packagePath = (result && result.package_path) || "";
-      const packageName = packagePath
-        ? packagePath.replace(/\\/g, "/").split("/").pop()
-        : "";
-      const exported = exportState === "done" && packagePath;
+      function renderArtifact(lastRun, loadError) {
+        if (loadError) {
+          artifactBadge.innerHTML = '<span class="badge badge-danger">读取失败</span>';
+          artifactBody.innerHTML = '<div class="banner banner-danger"><strong>无法读取训练产物</strong><p>' + esc(loadError) + "</p></div>";
+          return;
+        }
 
-      const stepOne = exported
-        ? "在电脑上导出模型包。" +
-          "<strong>已完成</strong>：文件 " +
-          "<span class=\"mono\">" + PVL.escapeHtml(packageName) + "</span>，" +
-          "位于 <span class=\"mono\">" + PVL.escapeHtml(packagePath) + "</span>。" +
-          "请保持原样，不要改名、不要解压。"
-        : "在电脑上导出模型包。当前<strong>尚未导出</strong>：" +
-          "先到 <a href=\"#/train\">模型训练</a> 页完成一次训练并导出，" +
-          "导出一致性校验通过后才会生成 .pvlmodel.zip。";
+        var exportState = (lastRun && lastRun.export_state) || "idle";
+        var res = (lastRun && lastRun.export_result) || null;
+        var pkgPath = (res && res.package_path) || "";
+        var pkgName = pkgPath ? pkgPath.replace(/\\/g, "/").split("/").pop() : "";
 
-      stepsEl.innerHTML =
-        '<li class="step-item">' +
-          '<span class="step-num">1</span>' +
-          "<div><p>" + stepOne + "</p></div>" +
-        "</li>" +
-        '<li class="step-item">' +
-          '<span class="step-num">2</span>' +
-          "<div><strong>把 .pvlmodel.zip 传到手机</strong>" +
-          "<p>三条可选路径，任选其一：</p>" +
-          "<ul>" +
-          "<li><strong>USB 数据线</strong>：手机插到电脑，在文件管理器里把文件复制到手机存储；最稳，不依赖网络。</li>" +
-          "<li><strong>微信 / 文件传输助手</strong>：把文件发到手机，再在手机上保存到本地；注意微信可能压缩重编码，务必确认文件大小与电脑上一致。</li>" +
-          "<li><strong>adb push</strong>：装好 Android 平台工具后执行 " +
-          "<span class=\"mono\">adb push &lt;模型包路径&gt; /sdcard/Download/</span>；适合重复部署。</li>" +
-          "</ul>" +
-          "<p>传完后记住文件在手机上的位置（通常是“下载”或“文件管理”目录）。</p>" +
+        if (exportState !== "done" || !pkgPath) {
+          artifactBadge.innerHTML = '<span class="badge badge-neutral">尚未导出</span>';
+          var detail = "本机当前尚无已通过一致性校验的模型包。请先前往模型训练页完成训练并导出 TFLite 模型包。";
+          if (exportState === "running") detail = "模型正在后台转换与一致性校验中，完成后刷新本页即可看到产物路径。";
+          else if (exportState === "error") detail = "最近一次导出失败：" + ((res && res.error) || "后端未返回具体原因");
+          else if (lastRun && lastRun.state === "running") detail = "后台训练仍在进行中，训练成功完成后方可执行导出。";
+
+          artifactBody.innerHTML =
+            '<div class="doc-surface doc-surface--padded stack stack--sm">' +
+              '<div class="row row--between">' +
+                '<strong style="font-size:13.5px;color:var(--text-primary)">尚未生成可部署的模型包</strong>' +
+                '<a class="btn btn-primary btn-xs" href="#/train">去模型训练页导出 →</a>' +
+              "</div>" +
+              '<p class="field-hint">' + esc(detail) + "</p>" +
+            "</div>";
+          return;
+        }
+
+        artifactBadge.innerHTML = '<span class="badge badge-success">已导出本地产物</span>';
+        var c = res.consistency || {};
+        var manifest = res.manifest || {};
+        var modelInfo = manifest.model || {};
+        var inputInfo = modelInfo.input || {};
+        var outputInfo = modelInfo.output || {};
+        var preprocess = manifest.preprocess || {};
+        var sizeStr = formatBytes(res.package_size_bytes || res.size_bytes || modelInfo.size_bytes);
+        var inputShape = inputInfo.shape ? inputInfo.shape.join(" × ") : (preprocess.input_size ? (preprocess.input_size + " × " + preprocess.input_size + " × 3") : "未记录");
+        var classesCount = (manifest.labels && manifest.labels.count) || (outputInfo.shape ? outputInfo.shape[outputInfo.shape.length - 1] : null);
+
+        artifactBody.innerHTML =
+          '<div class="dp-spec-grid">' +
+            '<div class="dp-spec-cell"><span class="dp-spec-cell__k">产物文件名</span><span class="dp-spec-cell__v">' + esc(pkgName) + "</span></div>" +
+            '<div class="dp-spec-cell"><span class="dp-spec-cell__k">模型格式</span><span class="dp-spec-cell__v">.pvlmodel.zip · TFLite float16</span></div>' +
+            '<div class="dp-spec-cell"><span class="dp-spec-cell__k">文件大小</span><span class="dp-spec-cell__v">' + (sizeStr ? esc(sizeStr) : '<span class="metric-unavailable">— 后端未上报</span>') + "</span></div>" +
+            '<div class="dp-spec-cell"><span class="dp-spec-cell__k">输入规格</span><span class="dp-spec-cell__v">' + esc(inputShape) + " · " + esc(inputInfo.color_order || preprocess.color_order || "RGB") + "</span></div>" +
+            '<div class="dp-spec-cell"><span class="dp-spec-cell__k">归一化 / 输出类别</span><span class="dp-spec-cell__v">' + esc(preprocess.normalization || "raw") + " · " + (classesCount ? (esc(String(classesCount)) + " 类") : "未记录") + "</span></div>" +
+            '<div class="dp-spec-cell"><span class="dp-spec-cell__k">一致性校验</span><span class="dp-spec-cell__v">' +
+              (c.passed ? '<span style="color:var(--status-green)">通过</span>' : '<span style="color:var(--status-red)">未通过</span>') +
+              " · Δ" + PVL.metricValue(c.max_abs_error, "", "未采集") + " · Top1 " + PVL.metricValue(c.top1_agreement, "", "未采集") +
+            "</span></div>" +
           "</div>" +
-        "</li>" +
-        '<li class="step-item">' +
-          '<span class="step-num">3</span>' +
-          "<div><strong>手机打开 App 的“本机 AI 推理”模式</strong>" +
-          "<p>在旧手机上启动 PhoneVision Lab App，进入本机推理界面，先授予相机权限。</p>" +
+          '<div class="doc-surface doc-surface--padded" style="margin-top:8px">' +
+            '<div class="row row--between" style="gap:10px">' +
+              '<span class="mono" style="font-size:11.5px;color:var(--text-secondary);word-break:break-all">' + esc(pkgPath) + "</span>" +
+              '<div class="actions" style="flex:none">' +
+                '<button class="btn btn-secondary btn-xs" type="button" id="dp-copy-path">' + ico("copy", 12) + " 复制路径</button>" +
+                '<button class="btn btn-ghost btn-xs" type="button" id="dp-copy-adb">' + ico("terminal", 12) + " 复制 adb 命令</button>" +
+              "</div>" +
+            "</div>" +
+          "</div>";
+
+        var copyBtn = artifactBody.querySelector("#dp-copy-path");
+        var adbBtn = artifactBody.querySelector("#dp-copy-adb");
+        if (copyBtn) copyBtn.addEventListener("click", function () { copySafe(pkgPath, "模型包路径已复制"); });
+        if (adbBtn) adbBtn.addEventListener("click", function () { copySafe('adb push "' + pkgPath + '" /sdcard/Download/', "adb push 命令已复制"); });
+      }
+
+      function renderSteps(lastRun) {
+        var res = (lastRun && lastRun.export_result) || null;
+        var pkgPath = (res && res.package_path) || "";
+        var pkgName = pkgPath ? pkgPath.replace(/\\/g, "/").split("/").pop() : "";
+        var exported = Boolean(lastRun && lastRun.export_state === "done" && pkgPath);
+
+        var items = [
+          {
+            idx: "1",
+            done: exported,
+            title: "主机端导出并通过一致性校验",
+            body: exported
+              ? ('已生成 <span class="mono">' + esc(pkgName) + "</span>。请保持原始压缩包完整，不要解压或修改文件名。")
+              : ('当前尚未导出。先在 <a href="#/train">模型训练</a> 页完成训练并执行导出。'),
+          },
+          {
+            idx: "2",
+            done: false,
+            title: "手动将 .pvlmodel.zip 传输到旧手机存储",
+            body: "网页无权直接写入手机文件系统，任选以下方式传输：" +
+              "<ul>" +
+                "<li><strong>USB 数据线</strong>：直连电脑复制至手机 <code>Download/</code> 目录（最稳妥、无损）。</li>" +
+                '<li><strong>adb push</strong>：<code>adb push ' + esc(pkgPath || "<模型包路径>") + " /sdcard/Download/</code>。</li>" +
+                "<li><strong>局域网文件工具</strong>：传输后请核对字节数，避免聊天软件二次压缩。</li>" +
+              "</ul>",
+          },
+          {
+            idx: "3",
+            done: false,
+            title: "在旧手机打开 RePhone / PhoneVision Lab App 的“本机 AI 推理”",
+            body: "进入手机端本机推理界面，确认已授予相机权限。",
+          },
+          {
+            idx: "4",
+            done: false,
+            title: "点击“导入模型”并选择该 .pvlmodel.zip",
+            body: "App 将校验格式版本、必需文件、输入形状、颜色顺序与归一化规则；任一项不符将拒载并显示明确原因。",
+          },
+          {
+            idx: "5",
+            done: false,
+            title: "对准目标物体确认预测类别与置信度",
+            body: "手机端屏幕出现稳定类别与置信度即验证成功。此时即使断开电脑与 Wi-Fi，模型仍可在手机本机完全离线推理。",
+          },
+        ];
+
+        stepsEl.innerHTML = items.map(function (st) {
+          return '<li class="dp-step-row' + (st.done ? " is-done" : "") + '">' +
+            '<span class="dp-step-row__idx">' + (st.done ? ico("check", 12) : st.idx) + "</span>" +
+            '<div><div class="dp-step-row__title">' + esc(st.title) + '</div><div class="dp-step-row__body">' + st.body + "</div></div>" +
+          "</li>";
+        }).join("");
+      }
+
+      function renderTargetDevice(dev) {
+        var connected = Boolean(dev && dev.connected);
+        deviceBadge.innerHTML = connected
+          ? '<span class="badge badge-success">推流在线</span>'
+          : '<span class="badge badge-neutral">离线</span>';
+
+        deviceBox.innerHTML =
+          '<div class="dev-blueprint-hero" style="padding:10px 0;border-bottom:1px solid var(--border-subtle)">' +
+            '<div class="dev-blueprint-figure ' + (connected ? "is-online" : "") + '">' + bp("phone", connected ? "online" : "idle") + "</div>" +
+            '<div class="dev-inspector__title-wrap">' +
+              '<div class="dev-inspector__title" style="font-size:13.5px">' + esc(connected ? (dev.device || "Android 旧手机") : "Android 旧手机终端") + "</div>" +
+              '<span class="dev-inspector__endpoint">' + esc(connected ? (dev.host + ":" + dev.port) : "当前未连接局域网推流") + "</span>" +
+            "</div>" +
           "</div>" +
-        "</li>" +
-        '<li class="step-item">' +
-          '<span class="step-num">4</span>' +
-          "<div><strong>点“导入模型”，选择刚才那个文件</strong>" +
-          "<p>选择第 2 步传到手机上的 .pvlmodel.zip。导入时 App 会校验格式版本、必需文件、" +
-          "输入形状、颜色顺序与归一化规则；被拒时会说明原因，按上面常见问题表排查。</p>" +
+          '<div class="dev-param-list" style="margin-top:8px">' +
+            '<div class="dev-param-row"><span class="dev-param-row__k">推理运行时</span><span class="dev-param-row__v">TFLite 2.16.1</span></div>' +
+            '<div class="dev-param-row"><span class="dev-param-row__k">计算后端</span><span class="dev-param-row__v">CPU 默认（未启用 NNAPI）</span></div>' +
+            '<div class="dev-param-row"><span class="dev-param-row__k">最低系统</span><span class="dev-param-row__v">Android 5.0+ (API 21)</span></div>' +
+            '<div class="dev-param-row"><span class="dev-param-row__k">端侧推理遥测</span><span class="dev-param-row__v"><span class="metric-unavailable">— 未采集</span></span></div>' +
           "</div>" +
-        "</li>" +
-        '<li class="step-item">' +
-          '<span class="step-num">5</span>' +
-          "<div><strong>看到预测类别与置信度即成功</strong>" +
-          "<p>把摄像头对准你训练时的目标物体，界面出现预测类别与置信度，就说明模型在手机上跑起来了。</p>" +
-          "<p>此时可以断开电脑、关掉 Wi-Fi，推理仍然继续——它完全在本机运行。</p>" +
-          "</div>" +
-        "</li>";
-    }
+          '<div class="dev-note-line" style="margin-top:8px">局域网推流连接仅用于视频采集与预览，不等同于支持向手机自动推送模型。</div>';
+      }
 
-    let lastRun = null;
-    let loadError = "";
+      // ---- 并发读取真实状态 ----
+      renderLifecycle(null);
+      renderSteps(null);
+      renderTargetDevice(null);
 
-    try {
-      lastRun = await PVL.api("/api/train/last-run");
-    } catch (error) {
-      const info = PVL.describeError(error);
-      loadError = info.message;
-    }
+      PVL.api("/api/train/last-run").then(function (data) {
+        if (disposed) return;
+        renderLifecycle(data);
+        renderArtifact(data, "");
+        renderSteps(data);
+      }).catch(function (error) {
+        if (disposed) return;
+        renderArtifact(null, PVL.describeError(error).message);
+      });
 
-    if (disposed) return function () {};
-    renderArtifact(lastRun, loadError);
-    renderSteps(lastRun);
+      PVL.api("/api/device/status").then(function (dev) {
+        if (!disposed) renderTargetDevice(dev);
+      }).catch(function () {
+        if (!disposed) renderTargetDevice(null);
+      });
 
-    return function cleanup() {
-      disposed = true;
-    };
-  },
-};
+      return function cleanup() {
+        disposed = true;
+      };
+    },
+  };
+})();

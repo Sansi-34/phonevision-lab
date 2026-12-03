@@ -1,140 +1,337 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>PhoneVision Lab · 视觉 AI 学习与实践平台</title>
-<meta name="description" content="把旧安卓手机变成边缘 AI 视觉设备：从认识视觉 AI 到连接手机、采集数据、训练模型、部署推理、硬件联动与性能分析。">
+<title>RePhone AI · 边缘 AI 开发工作台</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%23171717'/%3E%3Crect x='7' y='4.2' width='10' height='15.6' rx='2.2' fill='none' stroke='%23FFFFFF' stroke-width='1.6'/%3E%3Ccircle cx='12' cy='10.6' r='2.1' fill='none' stroke='%23FFFFFF' stroke-width='1.5'/%3E%3Cline x1='10.5' y1='16.8' x2='13.5' y2='16.8' stroke='%23FFFFFF' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E">
+<meta name="description" content="RePhone AI（PhoneVision Lab 边缘计算引擎）边缘 AI 开发与实验平台：旧手机视觉传感器接入、实时图像处理、数据集采集、轻量模型训练、离线端侧推理与性能分析。">
+<script>
+  // 首帧主题初始化，避免浅/深色闪烁
+  (function () {
+    try {
+      var raw = localStorage.getItem("phonevision-lab-web/v1");
+      var saved = raw ? JSON.parse(raw).theme : null;
+      if (saved === "dark" || saved === "light") {
+        document.documentElement.setAttribute("data-theme", saved);
+      } else if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) {
+        document.documentElement.setAttribute("data-theme", "dark");
+      }
+    } catch (error) { /* 保持默认浅色 */ }
+  })();
+  // 渐进增强动效开关：尊重减少动态效果设置
+  (function () {
+    try {
+      var ok = "IntersectionObserver" in window &&
+        !(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+      if (ok) document.documentElement.classList.add("js-reveal");
+    } catch (error) { /* 动效失败不影响内容 */ }
+  })();
+</script>
 <link rel="stylesheet" href="/styles.css">
 <link rel="stylesheet" href="/pages.css">
 <link rel="stylesheet" href="/workbench.css">
 <link rel="stylesheet" href="/reveal.css">
-<script>
-  // 滚动浮现的开关：必须在首次绘制前决定，否则元素会先显示再隐藏（闪一下）。
-  // 不支持 IntersectionObserver 或用户要求减少动效时不加类 —— 内容保持默认可见。
-  (function () {
-    try {
-      var ok = 'IntersectionObserver' in window &&
-        !(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
-      if (ok) document.documentElement.classList.add('js-reveal');
-    } catch (error) { /* 动效失败不影响内容 */ }
-  })();
-</script>
 </head>
-<body>
+<body data-layout="workbench">
 <a class="sr-only" href="#main-content">跳到主要内容</a>
 
-<div class="app-shell" id="app-shell">
-  <nav class="app-nav" id="app-nav" aria-label="主导航">
-    <a class="app-brand" href="#/">
-      <span class="app-brand__mark" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor"
-             stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
-          <rect x="6" y="2.5" width="12" height="19" rx="2.5"></rect>
-          <circle cx="12" cy="9" r="3.2"></circle>
-          <path d="M12 16.5v2"></path>
+<div class="rp-shell" id="app-shell">
+  <div class="rp-mobile-backdrop" id="mobile-backdrop" aria-hidden="true"></div>
+
+  <!-- 左侧全局导航栏 -->
+  <aside class="rp-sidebar" id="app-nav" aria-label="主导航">
+    <div class="rp-sidebar__top">
+      <a class="rp-brand" href="#/" title="RePhone AI 工作台">
+        <span class="rp-brand__mark" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="6" y="2.5" width="12" height="19" rx="2.5"></rect>
+            <circle cx="12" cy="9.5" r="2.75"></circle>
+            <path d="M10.5 17.5h3"></path>
+          </svg>
+        </span>
+        <span class="rp-brand__meta">
+          <span class="rp-brand__name">RePhone AI</span>
+          <span class="rp-brand__tag">Edge AI Studio</span>
+        </span>
+      </a>
+      <button class="rp-sidebar__collapse" id="sidebar-collapse-btn" type="button" title="折叠侧边栏 ([)" aria-label="折叠侧边栏" aria-expanded="true">
+        <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+          <path d="M9 4v16"></path>
         </svg>
-      </span>
-      <span class="app-brand__text">
-        <span class="app-brand__name">PhoneVision Lab</span>
-        <span class="app-brand__sub">视觉 AI 学习与实践</span>
-      </span>
-    </a>
-
-    <button class="nav-toggle" id="nav-toggle" type="button" aria-label="展开导航" aria-expanded="false" aria-controls="app-nav"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 6h16M4 12h16M4 18h16"/></svg></button>
-    <p class="app-nav-section" id="nav-section-start">学习</p>
-    <ul class="app-nav-list" aria-labelledby="nav-section-start">
-      <li><a class="app-nav-link" href="#/" data-nav="home"><svg class="nav-glyph" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 10 9-7 9 7v10a1 1 0 0 1-1 1h-5v-7H9v7H4a1 1 0 0 1-1-1Z"/></svg>
-        <span class="app-nav-link__text">开始</span></a></li>
-      <li><a class="app-nav-link" href="#/learn" data-nav="learn"><svg class="nav-glyph" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 5v15M3 4h5a4 4 0 0 1 4 2 4 4 0 0 1 4-2h5v15h-5a4 4 0 0 0-4 2 4 4 0 0 0-4-2H3Z"/></svg>
-        <span class="app-nav-link__text">学习中心</span></a></li>
-      <li><a class="app-nav-link" href="#/opensource" data-nav="opensource"><svg class="nav-glyph" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="m8 7-5 5 5 5m8-10 5 5-5 5M14 4l-4 16"/></svg><span class="app-nav-link__text">开源学习路线</span></a></li>
-      <li><a class="app-nav-link" href="#/progress" data-nav="progress"><svg class="nav-glyph" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20V10m8 10V4m8 16v-7"/></svg>
-        <span class="app-nav-link__text">学习进度</span></a></li>
-    </ul>
-
-    <p class="app-nav-section" id="nav-section-practice">实践</p>
-    <ul class="app-nav-list" aria-labelledby="nav-section-practice">
-      <li><a class="app-nav-link" href="#/lab" data-nav="lab"><svg class="nav-glyph" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="6" width="18" height="15" rx="2"/><circle cx="12" cy="13" r="4"/><path d="m8 6 1-3h6l1 3"/></svg>
-        <span class="app-nav-link__text">视觉实验台</span></a></li>
-      <li><a class="app-nav-link" href="#/dataset" data-nav="dataset"><svg class="nav-glyph" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/></svg>
-        <span class="app-nav-link__text">数据集工作区</span></a></li>
-      <li><a class="app-nav-link" href="#/train" data-nav="train"><svg class="nav-glyph" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><path d="M9 3v3m6-3v3M9 18v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3"/><path d="m10 12 2 2 3-4"/></svg>
-        <span class="app-nav-link__text">模型训练</span></a></li>
-      <li><a class="app-nav-link" href="#/deploy" data-nav="deploy"><svg class="nav-glyph" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="2"/><path d="M10 18h4m-2-6V6m-3 3 3 3 3-3"/></svg>
-        <span class="app-nav-link__text">手机部署与推理</span></a></li>
-      <li><a class="app-nav-link" href="#/hardware" data-nav="hardware"><svg class="nav-glyph" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 8h14v7a3 3 0 0 1-3 3h-1v4H9v-4H8a3 3 0 0 1-3-3Zm3 0V2m8 6V2"/></svg>
-        <span class="app-nav-link__text">硬件联动</span></a></li>
-      <li><a class="app-nav-link" href="#/performance" data-nav="performance"><svg class="nav-glyph" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 18h18M3 14l5-5 4 3 7-8m-4 0h4v4"/></svg>
-        <span class="app-nav-link__text">性能分析</span></a></li>
-    </ul>
-
-    <p class="app-nav-section" id="nav-section-other">参考</p>
-    <ul class="app-nav-list" aria-labelledby="nav-section-other">
-      <li><a class="app-nav-link" href="#/help" data-nav="help"><svg class="nav-glyph" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M9.5 9a2.5 2.5 0 1 1 4 2c-1 .5-1.5 1-1.5 2m0 3v.1"/></svg>
-        <span class="app-nav-link__text">使用帮助</span></a></li>
-      <li><a class="app-nav-link" href="#/about" data-nav="about"><svg class="nav-glyph" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v.1"/></svg>
-        <span class="app-nav-link__text">关于与能力清单</span></a></li>
-    </ul>
-
-    <div class="app-nav-footer">
-      <p><a href="/welcome.html">认识 PhoneVision Lab ↗</a></p>
-      <p class="dim">本地运行<br>无账号，无遥测</p>
+      </button>
     </div>
-  </nav>
 
-  <div class="app-body">
-    <header class="app-header">
-      <div class="app-header__titles">
-        <h1 class="app-header__title" id="page-title">首页</h1>
-        <p class="app-header__eyebrow" id="page-eyebrow"></p>
-        <p class="app-header__desc" id="page-desc"></p>
+    <div class="rp-sidebar__search">
+      <button class="rp-cmd-trigger" id="cmdk-open-btn" type="button" title="打开命令面板 (Ctrl+K)">
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <circle cx="11" cy="11" r="7"></circle>
+          <path d="m20 20-3.5-3.5"></path>
+        </svg>
+        <span class="rp-cmd-trigger__label">快速跳转或命令…</span>
+        <kbd class="kbd">⌘K</kbd>
+      </button>
+    </div>
+
+    <nav class="rp-sidebar__scroll" aria-label="工作区目录">
+      <div class="rp-nav-group">
+        <div class="rp-nav-group__label">核心工作区</div>
+        <ul class="rp-nav-list">
+          <li>
+            <a class="app-nav-link" href="#/" data-nav="home" title="工作台 (G W)">
+              <svg class="nav-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+                <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+                <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+                <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+              </svg>
+              <span class="app-nav-link__text">工作台</span>
+            </a>
+          </li>
+          <li>
+            <a class="app-nav-link" href="#/devices" data-nav="devices" title="设备管理 (G D)">
+              <svg class="nav-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="6" y="2" width="12" height="20" rx="2"></rect>
+                <path d="M12 18h.01"></path>
+              </svg>
+              <span class="app-nav-link__text">设备管理</span>
+              <span class="app-nav-link__meta" id="nav-device-count">0/1</span>
+            </a>
+          </li>
+          <li>
+            <a class="app-nav-link" href="#/lab" data-nav="lab" title="视觉实验室 (G L)">
+              <svg class="nav-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"></path>
+                <circle cx="12" cy="12" r="3"></circle>
+              </svg>
+              <span class="app-nav-link__text">视觉实验室</span>
+            </a>
+          </li>
+        </ul>
       </div>
-      <div class="app-header__status" id="header-status" aria-live="polite">
-        <span class="pill pill-neutral" id="device-pill">
-          <span class="pill-dot" aria-hidden="true"></span>
-          <span id="device-pill-text">未连接设备</span>
-        </span>
-        <span class="pill pill-neutral is-hidden" id="train-pill">
-          <span class="pill-dot" aria-hidden="true"></span>
-          <span id="train-pill-text">训练中</span>
-        </span>
+
+      <div class="rp-nav-group">
+        <div class="rp-nav-group__label">模型、数据与硬件</div>
+        <ul class="rp-nav-list">
+          <li>
+            <a class="app-nav-link" href="#/dataset" data-nav="dataset" title="数据集管理 (G S)">
+              <svg class="nav-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <ellipse cx="12" cy="5" rx="8" ry="3"></ellipse>
+                <path d="M4 5v14c0 1.66 3.58 3 8 3s8-1.34 8-3V5"></path>
+                <path d="M4 12c0 1.66 3.58 3 8 3s8-1.34 8-3"></path>
+              </svg>
+              <span class="app-nav-link__text">数据集工作区</span>
+            </a>
+          </li>
+          <li>
+            <a class="app-nav-link" href="#/train" data-nav="train" title="模型训练 (G T)">
+              <svg class="nav-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="6" y="6" width="12" height="12" rx="2"></rect>
+                <path d="M9 2v4m6-4v4M9 18v4m6-4v4M2 9h4m-4 6h4m12-6h4m-4 6h4"></path>
+              </svg>
+              <span class="app-nav-link__text">模型训练</span>
+            </a>
+          </li>
+          <li>
+            <a class="app-nav-link" href="#/deploy" data-nav="deploy" title="端侧部署">
+              <svg class="nav-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 3v12m0 0-4-4m4 4 4-4"></path>
+                <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"></path>
+              </svg>
+              <span class="app-nav-link__text">手机部署与推理</span>
+            </a>
+          </li>
+          <li>
+            <a class="app-nav-link" href="#/hardware" data-nav="hardware" title="硬件联动 (G H)">
+              <svg class="nav-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 22v-5"></path>
+                <path d="M9 8V2m6 6V2"></path>
+                <path d="M6 8h12v5a6 6 0 0 1-12 0V8Z"></path>
+              </svg>
+              <span class="app-nav-link__text">硬件联动</span>
+            </a>
+          </li>
+          <li>
+            <a class="app-nav-link" href="#/performance" data-nav="performance" title="性能分析 (G P)">
+              <svg class="nav-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M3 12h4l3-7 4 14 3-7h4"></path>
+              </svg>
+              <span class="app-nav-link__text">性能分析</span>
+            </a>
+          </li>
+        </ul>
       </div>
-      <div class="app-header__actions">
-        <a class="btn btn-ghost btn-sm" href="#/help">使用帮助</a>
+
+      <details class="rp-nav-details" id="nav-learn-group" open>
+        <summary>
+          <span>学习与参考</span>
+          <svg class="rp-nav-details__chevron" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="m9 18 6-6-6-6"></path>
+          </svg>
+        </summary>
+        <ul class="rp-nav-list">
+          <li>
+            <a class="app-nav-link" href="#/learn" data-nav="learn" title="学习中心">
+              <svg class="nav-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M12 6v14M3 5h5a4 4 0 0 1 4 2 4 4 0 0 1 4-2h5v14h-5a4 4 0 0 0-4 2 4 4 0 0 0-4-2H3Z"></path>
+              </svg>
+              <span class="app-nav-link__text">学习中心</span>
+            </a>
+          </li>
+          <li>
+            <a class="app-nav-link" href="#/opensource" data-nav="opensource" title="开源学习路线">
+              <svg class="nav-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="m8 7-5 5 5 5m8-10 5 5-5 5M14 4l-4 16"></path>
+              </svg>
+              <span class="app-nav-link__text">开源学习路线</span>
+            </a>
+          </li>
+          <li>
+            <a class="app-nav-link" href="#/progress" data-nav="progress" title="学习进度">
+              <svg class="nav-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M4 20V11m8 9V4m8 16v-7"></path>
+              </svg>
+              <span class="app-nav-link__text">学习进度</span>
+            </a>
+          </li>
+          <li>
+            <a class="app-nav-link" href="#/help" data-nav="help" title="使用帮助">
+              <svg class="nav-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9"></circle>
+                <path d="M9.5 9.5a2.5 2.5 0 1 1 3.8 2.1c-.8.4-1.3 1-1.3 1.9m0 3h.01"></path>
+              </svg>
+              <span class="app-nav-link__text">使用帮助</span>
+            </a>
+          </li>
+          <li>
+            <a class="app-nav-link" href="#/about" data-nav="about" title="关于与能力清单">
+              <svg class="nav-glyph" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <circle cx="12" cy="12" r="9"></circle>
+                <path d="M12 11v5m0-8h.01"></path>
+              </svg>
+              <span class="app-nav-link__text">关于与能力清单</span>
+            </a>
+          </li>
+        </ul>
+      </details>
+    </nav>
+
+    <!-- 侧边栏底部设备快速入口 -->
+    <div class="rp-sidebar__footer">
+      <a class="rp-device-dock" href="#/devices" id="sidebar-device-dock" title="管理边缘设备">
+        <span class="rp-device-dock__icon" aria-hidden="true">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+            <rect x="6" y="2" width="12" height="20" rx="2"></rect>
+            <path d="M12 18h.01"></path>
+          </svg>
+          <span class="rp-device-dock__dot" id="dock-device-dot"></span>
+        </span>
+        <span class="rp-device-dock__info">
+          <span class="rp-device-dock__name" id="dock-device-name">未连接终端</span>
+          <span class="rp-device-dock__sub" id="dock-device-sub">点击前往设备管理</span>
+        </span>
+      </a>
+      <div class="rp-sidebar__legal">
+        <span>本地运行 · 127.0.0.1</span>
+        <a href="/welcome.html" title="了解项目概览">概览 ↗</a>
+      </div>
+    </div>
+  </aside>
+
+  <!-- 右侧主工作台框架 -->
+  <div class="rp-main-frame">
+    <header class="rp-topbar">
+      <div class="rp-topbar__left">
+        <button class="rp-topbar__toggle" id="nav-toggle" type="button" title="展开/收起导航 ([)" aria-label="展开/收起导航" aria-expanded="true" aria-controls="app-nav">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <rect x="3" y="4" width="18" height="16" rx="2"></rect>
+            <path d="M9 4v16"></path>
+          </svg>
+        </button>
+        <nav class="rp-breadcrumb" aria-label="当前位置">
+          <a class="rp-breadcrumb__root" href="#/">RePhone AI</a>
+          <span class="rp-breadcrumb__sep" aria-hidden="true">/</span>
+          <span class="rp-breadcrumb__current" id="page-title">工作台</span>
+          <span class="rp-breadcrumb__context" id="page-context"></span>
+        </nav>
+      </div>
+
+      <div class="rp-topbar__right">
+        <div class="rp-topbar__status" id="header-status" aria-live="polite">
+          <a class="pill pill-neutral" id="device-pill" href="#/devices" title="查看并管理设备连接">
+            <span class="pill-dot" aria-hidden="true"></span>
+            <span id="device-pill-text">未连接设备</span>
+          </a>
+          <a class="pill pill-info is-hidden" id="train-pill" href="#/train" title="查看后台训练进度">
+            <span class="pill-dot" aria-hidden="true"></span>
+            <span id="train-pill-text">训练中</span>
+          </a>
+        </div>
+        <span class="rp-topbar__divider" aria-hidden="true"></span>
+        <button class="rp-icon-btn" id="theme-toggle-btn" type="button" title="切换浅色 / 深色主题 (Shift+D)" aria-label="切换浅色或深色主题">
+          <svg id="theme-icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="4"></circle>
+            <path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"></path>
+          </svg>
+          <svg id="theme-icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+            <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"></path>
+          </svg>
+        </button>
+        <button class="rp-icon-btn" id="topbar-cmdk-btn" type="button" title="命令面板 (Ctrl+K)" aria-label="打开命令面板">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M15 6v12a3 3 0 1 0 3-3H6a3 3 0 1 0 3 3V6a3 3 0 1 0-3 3h12a3 3 0 1 0-3-3"></path>
+          </svg>
+        </button>
       </div>
     </header>
 
-    <main class="app-main" id="main-content" role="main" tabindex="-1">
+    <main class="rp-content" id="main-content" role="main" tabindex="-1">
       <noscript>
-        <div class="banner banner-warning">
-          <div class="banner__content">
-            <p class="banner__title">需要启用 JavaScript</p>
-            <p class="banner__body">连接设备、采集数据与运行实验都需要 JavaScript。</p>
-          </div>
+        <div class="banner banner-warning" style="margin:16px">
+          <strong>需要启用 JavaScript</strong>
+          <p>连接设备、采集数据与运行实验都需要启用 JavaScript。</p>
         </div>
       </noscript>
       <div id="page-root" aria-busy="true">
-        <div class="skeleton skeleton--title"></div>
-        <div class="skeleton skeleton--line"></div>
-        <div class="skeleton skeleton--line"></div>
+        <div style="padding:24px;display:flex;flex-direction:column;gap:12px">
+          <div class="skeleton skeleton--title"></div>
+          <div class="skeleton skeleton--line"></div>
+          <div class="skeleton skeleton--line"></div>
+        </div>
       </div>
     </main>
   </div>
 </div>
 
-<footer class="app-footer">
-  <p class="dim">
-    PhoneVision Lab 完全本地运行。旧手机推流没有身份认证，请只在可信的局域网中使用。
-  </p>
-</footer>
+<!-- 全局命令面板 (Ctrl+K / Cmd+K) -->
+<div class="rp-cmdk-backdrop" id="cmdk-backdrop" hidden role="dialog" aria-modal="true" aria-label="全局命令面板">
+  <div class="rp-cmdk">
+    <div class="rp-cmdk__header">
+      <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="11" cy="11" r="7"></circle>
+        <path d="m20 20-3.5-3.5"></path>
+      </svg>
+      <input class="rp-cmdk__input" id="cmdk-input" type="text" placeholder="搜索页面、设备操作或工作台命令…" autocomplete="off" spellcheck="false">
+      <kbd class="kbd">ESC</kbd>
+    </div>
+    <div class="rp-cmdk__list" id="cmdk-list" role="listbox"></div>
+    <div class="rp-cmdk__footer">
+      <span>↑↓ 选择 · Enter 执行</span>
+      <span>RePhone AI · 本地运行</span>
+    </div>
+  </div>
+</div>
 
+<!-- 全局上下文菜单容器 & Toast 容器 -->
+<div id="ctx-menu-host"></div>
 <div class="toast-host" id="toast-host" aria-live="polite"></div>
 
 <script src="/courses.js"></script>
 <script src="/open-source.js"></script>
 <script src="/reveal.js"></script>
 <script src="/pages/home.js"></script>
+<script src="/pages/devices.js"></script>
 <script src="/pages/learn.js"></script>
 <script src="/pages/lab.js"></script>
 <script src="/pages/dataset.js"></script>

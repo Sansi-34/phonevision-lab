@@ -1,523 +1,548 @@
 /**
- * PhoneVision Lab Web — 性能分析页。
+ * RePhone AI — 性能分析工作台（Phase 4：Apple Instruments 风格）
  *
- * 目标：只报告真实采集到的指标。这一页是"诚实"最容易被破坏的地方，规则写死在组件里：
- *   - null ≠ 0：没采到的数据统一显示"— 未采集"，绝不用 0 或示例值填充；
- *   - 只统计电脑实测到的传输指标（采集帧率来自手机 /ping 自报，接收/显示帧率与丢帧来自电脑）；
- *   - 手机推理、各阶段耗时、硬件命令耗时没有数据来源 → 全部"未采集"并说明原因；
- *   - 功耗固定"不支持"：电脑端不测量手机功耗。
+ * 布局结构：
+ *   - 上下文工作流衔接条（+ 第 8 课原理参考）
+ *   - 顶部 Instruments 采集控制栏：阶段徽章、预热/时长设置、开始/停止、时间窗进度、导出 CSV/TXT/JSON
+ *   - 左主区：
+ *       1. 真实时间序列帧率轨道（SVG Track View，仅采样到真实推流帧率时绘制，绝不填随机曲线）
+ *       2. 三域严格隔离性能指标表：电脑端传输性能（实测）｜手机端推理性能（未接入）｜硬件执行性能（未接入）
+ *       3. 功耗明确标注：不支持
+ *   - 右栏（308px）：采样流程与运行环境、导出记录与路径、客观性能诊断
  *
- * 数据来源：
- *   POST /api/perf/start  {warmup, duration}
- *   POST /api/perf/stop
- *   GET  /api/perf/status {running,has_record,phase,elapsed,total,metrics,exports}
- *   GET  /api/perf/export?kind=csv|json|txt → {path}
+ * 诚实边界：
+ *   - null ≠ 0，未采集一律显示“— 未采集”；
+ *   - 功耗固定显示“不支持”；
+ *   - 严禁使用随机数据、示例数据或估算值填充曲线与指标。
  */
-window.PVL_PAGES = window.PVL_PAGES || {};
+(function () {
+  "use strict";
 
-window.PVL_PAGES.performance = {
-  render: async function (root) {
-    const POLL_MS = 1000;
-    const UNAVAILABLE = "未采集";
+  function ico(name, size) {
+    return (window.PVL && PVL.icon) ? PVL.icon(name, size || 14) : "";
+  }
 
-    let disposed = false;
-    let status = null;
-    let timer = null;
+  function wfBar() {
+    return (window.PVL && PVL.workflowBar) ? PVL.workflowBar("performance") : "";
+  }
 
-    // ------------------------------------------------------------------
-    // 小工具
-    // ------------------------------------------------------------------
-
-    function metricTile(label, value, unit, note) {
-      return (
-        '<div class="metric-tile">' +
-        '<span class="metric-label">' + PVL.escapeHtml(label) + "</span>" +
-        PVL.metricValue(value, unit || "", UNAVAILABLE) +
-        (note ? '<span class="metric-note">' + PVL.escapeHtml(note) + "</span>" : "") +
-        "</div>"
-      );
+  function copySafe(text, msg) {
+    if (window.PVL && PVL.copyText) {
+      PVL.copyText(text, msg);
+      return;
     }
+    PVL.toast("当前环境不支持自动复制", "warning");
+  }
 
-    /** 把 {mean,p50,p95,count} 渲染成"均值 / P50 / P95"三段，未采集显示"— 未采集"。 */
-    function stageTile(label, stats, note) {
-      let value = null;
-      let unit = " ms";
-      if (stats && typeof stats === "object") {
-        if (stats.mean !== null && stats.mean !== undefined) value = stats.mean;
-        else if (stats.p50 !== null && stats.p50 !== undefined) value = stats.p50;
+  window.PVL_PAGES = window.PVL_PAGES || {};
+
+  window.PVL_PAGES.performance = {
+    render: async function (root) {
+      var esc = PVL.escapeHtml;
+      var POLL_MS = 1000;
+      var UNAVAILABLE = "未采集";
+
+      var disposed = false;
+      var status = null;
+      var deviceStatus = null;
+      var timer = null;
+      var pollInFlight = false;
+      var exportHistory = [];
+      // 真实时间序列轨迹：仅来自运行期真实 /api/perf/status 返回值，绝不随机生成
+      var traceSeries = [];
+      var lastSampleCount = -1;
+
+      function mmss(seconds) {
+        var total = Math.max(0, Math.round(Number(seconds) || 0));
+        var m = Math.floor(total / 60);
+        var s = total % 60;
+        return String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
       }
-      const detail = stats && typeof stats === "object"
-        ? ("P50 " + PVL.metricValue(stats.p50, " ms", UNAVAILABLE) +
-           " · P95 " + PVL.metricValue(stats.p95, " ms", UNAVAILABLE) +
-           " · 样本 " + PVL.metricValue(stats.count, "", UNAVAILABLE))
-        : "";
-      return (
-        '<div class="metric-tile">' +
-        '<span class="metric-label">' + PVL.escapeHtml(label) + "</span>" +
-        PVL.metricValue(value, unit, UNAVAILABLE) +
-        (detail ? '<span class="metric-note">' + detail + "</span>" : "") +
-        (note ? '<span class="metric-note">' + PVL.escapeHtml(note) + "</span>" : "") +
-        "</div>"
-      );
-    }
 
-    function mmss(seconds) {
-      const total = Math.max(0, Math.round(Number(seconds) || 0));
-      const m = Math.floor(total / 60);
-      const s = total % 60;
-      return String(m).padStart(2, "0") + ":" + String(s).padStart(2, "0");
-    }
+      function metricRow(label, sub, value, unit) {
+        return '<div class="pf-row">' +
+          '<span class="pf-row__k"><span>' + esc(label) + "</span>" +
+            (sub ? '<span class="pf-row__sub">' + esc(sub) + "</span>" : "") +
+          "</span>" +
+          '<span class="pf-row__v">' + PVL.metricValue(value, unit || "", UNAVAILABLE) + "</span>" +
+        "</div>";
+      }
 
-    // ------------------------------------------------------------------
-    // 页面骨架
-    // ------------------------------------------------------------------
+      function stageRow(label, sub, stats) {
+        var mainVal = null;
+        if (stats && typeof stats === "object") {
+          if (stats.mean !== null && stats.mean !== undefined) mainVal = stats.mean;
+          else if (stats.p50 !== null && stats.p50 !== undefined) mainVal = stats.p50;
+        }
+        var extra = (stats && typeof stats === "object")
+          ? (" · P50 " + PVL.metricValue(stats.p50, " ms", UNAVAILABLE) + " / P95 " + PVL.metricValue(stats.p95, " ms", UNAVAILABLE))
+          : "";
+        return '<div class="pf-row">' +
+          '<span class="pf-row__k"><span>' + esc(label) + "</span>" +
+            '<span class="pf-row__sub">' + esc(sub) + "</span>" +
+          "</span>" +
+          '<span class="pf-row__v">' + PVL.metricValue(mainVal, " ms", UNAVAILABLE) + extra + "</span>" +
+        "</div>";
+      }
 
-    root.appendChild(PVL.el(
-      '<section class="page-head">' +
-        "<h1>性能分析</h1>" +
-        '<p class="page-lede">' +
-          "按固定流程（预热 → 定时长采样）记录真实传输指标，并导出成 CSV / 摘要 / JSON。" +
-          "只统计真实采集到的数据，没有接入的项一律显示“未采集”。" +
-        "</p>" +
-      "</section>"
-    ));
+      root.innerHTML =
+        '<div class="studio-ide" id="pf-ide">' +
+          wfBar() +
 
-    root.appendChild(PVL.el(
-      '<div class="banner banner-info">' +
-        "<strong>本页只使用真实采集数据</strong>" +
-        "<p>性能图表与报告中的每个数字都来自本次采样的真实测量，本页不显示任何示例数据、预填值或演示曲线。</p>" +
-        "<p>没有采集到的指标显示“— 未采集”，它不代表 0；功耗在本页固定为“不支持”。</p>" +
-      "</div>"
-    ));
-
-    // ---- 测试控制条 ----
-    const controlBar = PVL.el(
-      '<section class="card">' +
-        '<div class="card-header">' +
-          '<h2 class="card-title">测试控制</h2>' +
-          '<span id="perf-phase-badge"></span>' +
-        "</div>" +
-        '<div class="card-body">' +
-          '<div class="field-grid">' +
-            '<div class="field">' +
-              '<label class="field-label" for="perf-warmup">预热秒数</label>' +
-              '<input class="field-input" id="perf-warmup" type="number" min="0" max="60" step="1" value="3">' +
-              '<p class="field-hint">预热期不计入统计，用于让链路进入稳定状态。</p>' +
+          // ---- Instruments 顶部采集控制条 ---- //
+          '<div class="studio-toolbar">' +
+            '<div class="studio-toolbar__group">' +
+              '<span class="studio-toolbar__title">性能分析采样台</span>' +
+              '<span id="perf-phase-badge"><span class="badge badge-neutral">空闲</span></span>' +
+              '<label class="pf-control-input">预热(s)<input class="field-input mono" id="perf-warmup" type="number" min="0" max="60" step="1" value="3"></label>' +
+              '<label class="pf-control-input">时长(s)<input class="field-input mono" id="perf-duration" type="number" min="1" max="3600" step="1" value="60"></label>' +
+              '<button class="btn btn-primary btn-xs" type="button" id="perf-start">' + ico("play", 12) + " 开始采样</button>" +
+              '<button class="btn btn-danger btn-xs" type="button" id="perf-stop" disabled>' + ico("stopSquare", 12) + " 停止</button>" +
+              '<span class="studio-toolbar__meta" id="perf-timer-text">00:00 / 01:00</span>' +
             "</div>" +
-            '<div class="field">' +
-              '<label class="field-label" for="perf-duration">时长秒数</label>' +
-              '<input class="field-input" id="perf-duration" type="number" min="1" max="3600" step="1" value="60">' +
-              '<p class="field-hint">默认 60 秒；短于 10 秒的采样不建议用于汇报。</p>' +
+            '<div class="studio-toolbar__group">' +
+              '<button class="btn btn-secondary btn-xs" type="button" id="perf-export-csv" disabled>' + ico("download", 12) + " CSV</button>" +
+              '<button class="btn btn-secondary btn-xs" type="button" id="perf-export-txt" disabled>摘要 TXT</button>' +
+              '<button class="btn btn-secondary btn-xs" type="button" id="perf-export-json" disabled>JSON</button>' +
             "</div>" +
-          '</div>' +
-          '<div class="banner-actions">' +
-            '<button class="btn btn-primary" type="button" id="perf-start">开始测试</button>' +
-            '<button class="btn btn-secondary" type="button" id="perf-stop" disabled>停止测试</button>' +
-            '<span class="field-hint" id="perf-control-reason"></span>' +
-          '</div>' +
-          '<p class="field-hint" id="perf-progress-text">尚未开始测试。</p>' +
-        '</div>' +
-      '</section>'
-    );
-    root.appendChild(controlBar);
+          "</div>" +
 
-    // ---- 采集与传输 ----
-    const transportCard = PVL.el(
-      '<section class="card">' +
-        '<div class="card-header">' +
-          '<h2 class="card-title">采集与传输</h2>' +
-          '<span class="badge badge-success">电脑实测</span>' +
-        "</div>" +
-        '<div class="card-body"><div class="metric-grid" id="perf-transport"></div></div>' +
-      "</section>"
-    );
-    root.appendChild(transportCard);
+          // ---- 主分栏：左轨道曲线与三域指标 ｜ 右流程环境与诊断 ---- //
+          '<div class="studio-split">' +
 
-    // ---- 手机推理 ----
-    const inferenceCard = PVL.el(
-      '<section class="card">' +
-        '<div class="card-header">' +
-          '<h2 class="card-title">手机推理</h2>' +
-          '<span class="badge badge-warning">未接入</span>' +
-        "</div>" +
-        '<div class="card-body">' +
-          '<div class="metric-grid" id="perf-inference"></div>' +
-          '<p class="field-hint">手机端尚未向电脑上报推理数据，因此以上各项均为“未采集”。</p>' +
-        '</div>' +
-      "</section>"
-    );
-    root.appendChild(inferenceCard);
+            '<section class="studio-pane studio-pane--center" aria-label="时间序列曲线与分域指标">' +
+              '<div class="studio-pane__body" style="padding:16px 18px;gap:14px">' +
 
-    // ---- 硬件联动 ----
-    const hardwareCard = PVL.el(
-      '<section class="card">' +
-        '<div class="card-header">' +
-          '<h2 class="card-title">硬件联动</h2>' +
-          '<span class="badge badge-warning">未接入</span>' +
-        "</div>" +
-        '<div class="card-body">' +
-          '<div class="metric-grid" id="perf-hardware"></div>' +
-          '<p class="field-hint">硬件命令事件尚未进入本服务的性能记录，因此以上各项均为“未采集”。</p>' +
-        '</div>' +
-      '</section>'
-    );
-    root.appendChild(hardwareCard);
+                // 1. Instruments 时间序列轨道
+                '<div class="pf-track-card">' +
+                  '<div class="pf-track-head">' +
+                    '<div class="pf-track-title">' +
+                      ico("activity", 14) +
+                      "<span>传输帧率时间序列轨道（fps · 仅实测）</span>" +
+                    "</div>" +
+                    '<div class="tr-chart-panel__legend">' +
+                      '<span><i class="tr-legend-dot" style="background:var(--text-primary)"></i>手机采集</span>' +
+                      '<span><i class="tr-legend-dot" style="background:var(--status-green-dot)"></i>主机接收</span>' +
+                      '<span><i class="tr-legend-dot" style="background:var(--accent)"></i>视口显示</span>' +
+                      '<span class="mono" id="perf-trace-meta">0 采样点</span>' +
+                    "</div>" +
+                  "</div>" +
+                  '<div class="pf-track-body" id="perf-trace-host"></div>' +
+                "</div>" +
 
-    // ---- 功耗 ----
-    const powerCard = PVL.el(
-      '<section class="card">' +
-        '<div class="card-header">' +
-          '<h2 class="card-title">功耗</h2>' +
-          '<span class="badge badge-neutral">不支持</span>' +
-        '</div>' +
-        '<div class="card-body">' +
-          '<p class="metric-big">不支持</p>' +
-          '<p class="field-hint">' +
-          "电脑端不测量手机功耗，也不把电量百分比变化当成功率。" +
-          "只有设备提供真实电流 / 电压数据源时才显示，并且必须区分“实测 / 估算 / 电量变化”。</p>" +
-        '</div>' +
-      '</section>'
-    );
-    root.appendChild(powerCard);
+                // 2. 三域严格隔离指标矩阵
+                '<div class="pf-domain-grid">' +
 
-    // ---- 测试流程与环境 ----
-    const procedureCard = PVL.el(
-      '<section class="card">' +
-        '<div class="card-header"><h2 class="card-title">测试流程与环境</h2></div>' +
-        '<div class="card-body" id="perf-procedure">' +
-          '<div class="skeleton skeleton-block"></div>' +
-        "</div>" +
-      "</section>"
-    );
-    root.appendChild(procedureCard);
+                  // 域 A：电脑端传输性能（实测）
+                  '<div class="pf-domain-box">' +
+                    '<div class="pf-domain-box__head">' +
+                      '<span class="pf-domain-box__title">电脑端采集与传输性能</span>' +
+                      '<span class="badge badge-success">电脑实测</span>' +
+                    "</div>" +
+                    '<div class="pf-domain-box__body" id="perf-transport"></div>' +
+                  "</div>" +
 
-    // ---- 导出 ----
-    const exportCard = PVL.el(
-      '<section class="card">' +
-        '<div class="card-header"><h2 class="card-title">导出报告</h2></div>' +
-        '<div class="card-body">' +
-          '<div class="banner-actions">' +
-            '<button class="btn btn-secondary" type="button" id="perf-export-csv">导出 CSV</button>' +
-            '<button class="btn btn-secondary" type="button" id="perf-export-txt">导出摘要 txt</button>' +
-            '<button class="btn btn-secondary" type="button" id="perf-export-json">导出 JSON</button>' +
-            '<span class="field-hint" id="perf-export-reason"></span>' +
-          '</div>' +
-          '<p class="field-hint">导出成功后会用提示框显示真实文件路径。' +
-          '报告只包含电脑端已采集到的指标，未采集项在报告中为空值。</p>' +
-        '</div>' +
-      "</section>"
-    );
-    root.appendChild(exportCard);
+                  // 域 B：手机端推理性能（未接入）
+                  '<div class="pf-domain-box">' +
+                    '<div class="pf-domain-box__head">' +
+                      '<span class="pf-domain-box__title">手机端离线推理性能</span>' +
+                      '<span class="badge badge-warning">未接入上报</span>' +
+                    "</div>" +
+                    '<div class="pf-domain-box__body" id="perf-inference"></div>' +
+                  "</div>" +
 
-    root.appendChild(PVL.el(
-      '<div class="banner banner-info">' +
-        "<strong>图例</strong>" +
-        "<p>“— 未采集”表示该项没有采集到真实数据，不代表 0；" +
-        "没有接入的指标不会用估算值或示例值填充。</p>" +
-      "</div>"
-    ));
+                  // 域 C：硬件执行性能（未接入）
+                  '<div class="pf-domain-box">' +
+                    '<div class="pf-domain-box__head">' +
+                      '<span class="pf-domain-box__title">硬件执行与联动性能</span>' +
+                      '<span class="badge badge-warning">未接入记录</span>' +
+                    "</div>" +
+                    '<div class="pf-domain-box__body" id="perf-hardware"></div>' +
+                  "</div>" +
 
-    const phaseBadge = controlBar.querySelector("#perf-phase-badge");
-    const warmupInput = controlBar.querySelector("#perf-warmup");
-    const durationInput = controlBar.querySelector("#perf-duration");
-    const startBtn = controlBar.querySelector("#perf-start");
-    const stopBtn = controlBar.querySelector("#perf-stop");
-    const controlReason = controlBar.querySelector("#perf-control-reason");
-    const progressText = controlBar.querySelector("#perf-progress-text");
-    const transportEl = transportCard.querySelector("#perf-transport");
-    const inferenceEl = inferenceCard.querySelector("#perf-inference");
-    const hardwareEl = hardwareCard.querySelector("#perf-hardware");
-    const procedureEl = procedureCard.querySelector("#perf-procedure");
-    const exportReason = exportCard.querySelector("#perf-export-reason");
-    const exportButtons = {
-      csv: exportCard.querySelector("#perf-export-csv"),
-      txt: exportCard.querySelector("#perf-export-txt"),
-      json: exportCard.querySelector("#perf-export-json"),
-    };
+                  // 功耗（固定不支持）
+                  '<div class="pf-domain-box">' +
+                    '<div class="pf-domain-box__head">' +
+                      '<span class="pf-domain-box__title">端侧功耗监测</span>' +
+                      '<span class="badge badge-neutral">不支持</span>' +
+                    "</div>" +
+                    '<div class="pf-domain-box__body" style="padding-top:12px;gap:8px">' +
+                      '<div class="pf-power-banner">' +
+                        '<div><strong style="font-size:13px;color:var(--text-primary)">功耗数据：不支持</strong>' +
+                        '<p class="field-hint" style="margin-top:3px">主机不测量旧手机实时电流/电压，且严禁将电池电量百分比变化冒充功耗。</p></div>' +
+                        '<span class="pf-power-banner__val">不支持</span>' +
+                      "</div>" +
+                      '<p class="field-hint">仅当外接功率计或设备开放真实电流/电压传感器数据时才允许接入，并须注明实测口径。</p>' +
+                    "</div>" +
+                  "</div>" +
 
-    // ------------------------------------------------------------------
-    // 渲染
-    // ------------------------------------------------------------------
+                "</div>" +
 
-    function renderTransport(metrics) {
-      const t = (metrics && metrics.capture_and_transport) || {};
-      const notes = {
-        phone_capture_fps: "口径：手机 /ping 自报的采集帧率（手机侧测得）",
-        pc_receive_fps: "口径：电脑每秒成功解析的帧数",
-        pc_display_fps: "口径：电脑实际绘制的帧数",
-        dropped_frames: "口径：手机上报帧号增量 − 电脑实际解析增量（被丢弃的旧帧，不是坏帧）",
-        sample_count: "口径：采样窗口内的有效采样次数",
+              "</div>" +
+            "</section>" +
+
+            // === 右栏：流程配置、环境、导出与客观诊断 === //
+            '<aside class="studio-pane studio-pane--right" aria-label="采样流程与性能诊断">' +
+              '<div class="studio-pane__head">' +
+                "<span>采样流程、环境与诊断</span>" +
+                '<span class="mono" style="font-size:11px;color:var(--text-tertiary)">pvl_perf</span>' +
+              "</div>" +
+              '<div class="studio-pane__body">' +
+
+                '<div class="studio-section">' +
+                  '<div class="studio-section__head"><span>采样状态与控制说明</span></div>' +
+                  '<p class="field-hint" id="perf-progress-text">尚未开始采样。预热阶段不计入统计。</p>' +
+                  '<div class="dev-note-line" id="perf-control-reason">开始采样前需先连接手机推流。</div>' +
+                "</div>" +
+
+                '<div class="studio-section">' +
+                  '<div class="studio-section__head"><span>测试流程与运行环境</span></div>' +
+                  '<div id="perf-procedure"></div>' +
+                "</div>" +
+
+                '<div class="studio-section">' +
+                  '<div class="studio-section__head"><span>性能诊断</span></div>' +
+                  '<div id="perf-diagnostics"></div>' +
+                "</div>" +
+
+                '<div class="studio-section">' +
+                  '<div class="studio-section__head"><span>实验报告导出</span></div>' +
+                  '<p class="field-hint" id="perf-export-reason">运行至少 1 秒采样后可导出 CSV / 摘要 TXT / JSON。</p>' +
+                  '<div id="perf-export-history"></div>' +
+                "</div>" +
+
+              "</div>" +
+            "</aside>" +
+
+          "</div>" +
+        "</div>";
+
+      // ---- DOM 引用 ----
+      var phaseBadge = root.querySelector("#perf-phase-badge");
+      var warmupInput = root.querySelector("#perf-warmup");
+      var durationInput = root.querySelector("#perf-duration");
+      var startBtn = root.querySelector("#perf-start");
+      var stopBtn = root.querySelector("#perf-stop");
+      var timerText = root.querySelector("#perf-timer-text");
+      var traceMeta = root.querySelector("#perf-trace-meta");
+      var traceHost = root.querySelector("#perf-trace-host");
+      var transportEl = root.querySelector("#perf-transport");
+      var inferenceEl = root.querySelector("#perf-inference");
+      var hardwareEl = root.querySelector("#perf-hardware");
+      var progressText = root.querySelector("#perf-progress-text");
+      var controlReason = root.querySelector("#perf-control-reason");
+      var procedureEl = root.querySelector("#perf-procedure");
+      var diagEl = root.querySelector("#perf-diagnostics");
+      var exportReason = root.querySelector("#perf-export-reason");
+      var exportHistEl = root.querySelector("#perf-export-history");
+      var exportButtons = {
+        csv: root.querySelector("#perf-export-csv"),
+        txt: root.querySelector("#perf-export-txt"),
+        json: root.querySelector("#perf-export-json"),
       };
-      transportEl.innerHTML =
-        metricTile("手机采集帧率", t.phone_capture_fps, " fps", notes.phone_capture_fps) +
-        metricTile("电脑接收帧率", t.pc_receive_fps, " fps", notes.pc_receive_fps) +
-        metricTile("电脑显示帧率", t.pc_display_fps, " fps", notes.pc_display_fps) +
-        metricTile("丢帧", t.dropped_frames, "", notes.dropped_frames) +
-        metricTile("采样次数", t.sample_count, "", notes.sample_count);
-    }
 
-    function renderInference(metrics) {
-      const i = (metrics && metrics.inference) || {};
-      inferenceEl.innerHTML =
-        metricTile("推理帧率", i.phone_inference_fps, " fps",
-          "口径：手机端实测的推理帧率（本服务未接入）") +
-        metricTile("完成帧", i.completed, "", "口径：手机端完成推理的帧数（本服务未接入）") +
-        metricTile("跳过帧", i.skipped, "", "口径：手机端来不及推理而跳过的帧数（本服务未接入）") +
-        stageTile("预处理", i.preprocess, "口径：手机端单帧预处理耗时（本服务未接入）") +
-        stageTile("模型执行", i.model, "口径：手机端单帧模型执行耗时（本服务未接入）") +
-        stageTile("后处理", i.postprocess, "口径：手机端单帧后处理耗时（本服务未接入）");
-    }
+      function renderTraceSvg() {
+        traceMeta.textContent = traceSeries.length + " 实测采样点";
+        if (!traceSeries.length) {
+          traceHost.innerHTML =
+            '<div class="tr-chart-empty" style="min-height:142px">' +
+              "<strong>暂无时间序列采样数据</strong>" +
+              "<span>连接旧手机并点击“开始采样”后，预热结束即每秒按真实测量值绘制手机采集 / 主机接收 / 视口显示三条曲线。本轨道绝不填充随机或示例波形。</span>" +
+            "</div>";
+          return;
+        }
+        var W = 640, H = 156, padL = 38, padR = 14, padT = 12, padB = 22;
+        var maxV = 30;
+        traceSeries.forEach(function (pt) {
+          [pt.phone, pt.recv, pt.disp].forEach(function (v) {
+            if (v !== null && v !== undefined && v > maxV) maxV = Math.ceil(v / 5) * 5;
+          });
+        });
+        var minT = traceSeries[0].t;
+        var maxT = Math.max(minT + 1, traceSeries[traceSeries.length - 1].t);
+        var xOf = function (t) { return padL + ((t - minT) / (maxT - minT)) * (W - padL - padR); };
+        var yOf = function (v) { return padT + (1 - v / Math.max(1, maxV)) * (H - padT - padB); };
 
-    function renderHardware(metrics) {
-      const h = (metrics && metrics.hardware) || {};
-      hardwareEl.innerHTML =
-        metricTile("命令数", h.commands_sent, "", "口径：测试期间发送的命令总数（未接入）") +
-        metricTile("已执行", h.commands_executed, "", "口径：控制器确认已执行的命令数（未接入）") +
-        stageTile("命令确认耗时", h.command_ack,
-          "口径：命令发送到控制器确认的耗时；设备只确认接收时不等于机械动作完成");
-    }
+        var lineOf = function (key, color) {
+          var valid = traceSeries.filter(function (p) { return p[key] !== null && p[key] !== undefined; });
+          if (!valid.length) return "";
+          var d = valid.map(function (p, i) { return (i === 0 ? "M" : "L") + xOf(p.t).toFixed(1) + " " + yOf(p[key]).toFixed(1); }).join(" ");
+          return (valid.length > 1 ? '<path d="' + d + '" fill="none" stroke="' + color + '" stroke-width="1.6"/>' : "") +
+            valid.map(function (p) { return '<circle cx="' + xOf(p.t).toFixed(1) + '" cy="' + yOf(p[key]).toFixed(1) + '" r="2.2" fill="' + color + '"/>'; }).join("");
+        };
 
-    function renderProcedure(metrics) {
-      const p = (metrics && metrics.procedure) || {};
-      const env = (metrics && metrics.environment) || {};
-      procedureEl.innerHTML =
-        '<ul class="kv-list">' +
-        "<li><span>预热秒数</span><span>" +
-        PVL.metricValue(p.warmup_seconds, " s", UNAVAILABLE) + "</span></li>" +
-        "<li><span>实际采样时长</span><span>" +
-        PVL.metricValue(p.duration_seconds, " s", UNAVAILABLE) + "</span></li>" +
-        "<li><span>客户端版本</span><span>" +
-        PVL.escapeHtml(env.client_version || "未记录") + "</span></li>" +
-        "<li><span>设备型号</span><span>" +
-        PVL.escapeHtml(env.device_model || "未记录") + "</span></li>" +
-        "<li><span>系统版本</span><span>" +
-        PVL.escapeHtml(env.os_version || "未记录") + "</span></li>" +
-        "<li><span>备注</span><span>" + PVL.escapeHtml(p.notes || "（无）") + "</span></li>" +
-        '</ul>' +
-        '<p class="field-hint">预热不计入统计；提前停止时备注里会记录实际采样时长。</p>';
-    }
+        var grid = [0, 0.5, 1].map(function (k) {
+          var y = padT + k * (H - padT - padB);
+          var lbl = Math.round(maxV * (1 - k));
+          return '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="var(--border-subtle)" stroke-width="1"/>' +
+            '<text x="' + (padL - 6) + '" y="' + (y + 3).toFixed(1) + '" text-anchor="end" fill="var(--text-tertiary)" font-size="9.5" font-family="var(--font-mono)">' + lbl + "</text>";
+        }).join("");
 
-    function renderControls() {
-      const running = Boolean(status && status.running);
-      const hasRecord = Boolean(status && status.has_record);
-      const phase = (status && status.phase) || "idle";
+        traceHost.innerHTML =
+          '<svg class="pf-chart-svg" viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="none">' +
+            grid +
+            lineOf("phone", "var(--text-primary)") +
+            lineOf("recv", "var(--status-green-dot)") +
+            lineOf("disp", "var(--accent)") +
+            '<text x="' + padL + '" y="' + (H - 5) + '" fill="var(--text-tertiary)" font-size="9.5" font-family="var(--font-mono)">' + mmss(minT) + "</text>" +
+            '<text x="' + (W - padR) + '" y="' + (H - 5) + '" text-anchor="end" fill="var(--text-tertiary)" font-size="9.5" font-family="var(--font-mono)">' + mmss(maxT) + "</text>" +
+          "</svg>";
+      }
 
-      const phaseMap = {
-        idle: ["badge-neutral", "空闲"],
-        warmup: ["badge-info", "预热中"],
-        sampling: ["badge-success", "采样中"],
-        finished: ["badge-success", "已完成"],
-      };
-      const found = phaseMap[phase] || ["badge-neutral", phase];
-      phaseBadge.innerHTML =
-        '<span class="badge ' + found[0] + '">' + PVL.escapeHtml(found[1]) + "</span>";
+      function appendRealTracePoint(s) {
+        if (!s || !s.metrics || !s.metrics.capture_and_transport) return;
+        var t = s.metrics.capture_and_transport;
+        if (!t.sample_count || t.sample_count === lastSampleCount) return;
+        if (t.sample_count < lastSampleCount) traceSeries = [];
+        lastSampleCount = t.sample_count;
+        if (t.phone_capture_fps === null && t.pc_receive_fps === null && t.pc_display_fps === null) return;
+        traceSeries.push({
+          t: Number(s.elapsed) || traceSeries.length,
+          phone: t.phone_capture_fps,
+          recv: t.pc_receive_fps,
+          disp: t.pc_display_fps,
+        });
+        if (traceSeries.length > 300) traceSeries.shift();
+      }
 
-      warmupInput.disabled = running;
-      durationInput.disabled = running;
-      startBtn.disabled = running;
-      startBtn.textContent = running ? "测试中…" : "开始测试";
-      stopBtn.disabled = !running;
+      function renderMetrics() {
+        var m = (status && status.metrics) || {};
+        var t = m.capture_and_transport || {};
+        var inf = m.inference || {};
+        var hw = m.hardware || {};
+        var p = m.procedure || {};
+        var env = m.environment || {};
 
-      Object.keys(exportButtons).forEach(function (kind) {
-        exportButtons[kind].disabled = !hasRecord;
+        transportEl.innerHTML =
+          metricRow("手机采集帧率", "口径：手机 /ping 自报（手机侧）", t.phone_capture_fps, " fps") +
+          metricRow("主机接收帧率", "口径：电脑每秒成功解析帧数", t.pc_receive_fps, " fps") +
+          metricRow("视口显示帧率", "口径：浏览器实际绘制回调帧率", t.pc_display_fps, " fps") +
+          metricRow("丢弃旧帧", "手机帧号增量 − 主机解析增量", t.dropped_frames, " 帧") +
+          metricRow("有效采样次数", "采样窗口内成功采集计数", t.sample_count || null, " 次");
+
+        inferenceEl.innerHTML =
+          metricRow("端侧推理帧率", "手机侧实测（尚未上报主机）", inf.phone_inference_fps, " fps") +
+          metricRow("完成推理帧 / 跳过帧", "手机侧统计（未接入）", inf.completed, "") +
+          stageRow("单帧预处理", "均值 / P50 / P95（未接入）", inf.preprocess) +
+          stageRow("单帧模型执行", "TFLite CPU 执行耗时（未接入）", inf.model) +
+          stageRow("单帧后处理", "结果解码与排序（未接入）", inf.postprocess);
+
+        hardwareEl.innerHTML =
+          metricRow("发送命令总数", "测试窗内下发命令计数（未接入）", hw.commands_sent, "") +
+          metricRow("确认已执行数", "控制器回执 executed 计数（未接入）", hw.commands_executed, "") +
+          stageRow("命令确认耗时", "下发至收到回执耗时（未接入）", hw.command_ack);
+
+        procedureEl.innerHTML =
+          '<div class="dev-param-list">' +
+            '<div class="dev-param-row"><span class="dev-param-row__k">预热时长</span><span class="dev-param-row__v">' + PVL.metricValue(p.warmup_seconds, " s", UNAVAILABLE) + "</span></div>" +
+            '<div class="dev-param-row"><span class="dev-param-row__k">实际采样时长</span><span class="dev-param-row__v">' + PVL.metricValue(p.duration_seconds, " s", UNAVAILABLE) + "</span></div>" +
+            '<div class="dev-param-row"><span class="dev-param-row__k">客户端版本</span><span class="dev-param-row__v">' + esc(env.client_version || "未记录") + "</span></div>" +
+            '<div class="dev-param-row"><span class="dev-param-row__k">设备型号</span><span class="dev-param-row__v">' + esc(env.device_model || "未记录") + "</span></div>" +
+            '<div class="dev-param-row"><span class="dev-param-row__k">操作系统</span><span class="dev-param-row__v">' + esc(env.os_version || "未记录") + "</span></div>" +
+          "</div>" +
+          '<p class="field-hint" style="margin-top:6px">' + esc(p.notes || "预热期数据不计入统计；未采集项导出报告时保持空值。") + "</p>";
+
+        // 客观性能诊断（仅依据真实连接与采样状态判断）
+        var diags = [];
+        var connected = Boolean(deviceStatus && deviceStatus.connected);
+        if (!connected) {
+          diags.push({ level: "warn", text: "手机当前离线：无法启动真实帧流性能采样。请先在设备管理或视觉实验室建立推流连接。" });
+        } else if (deviceStatus.frame_stale) {
+          diags.push({ level: "warn", text: "手机推流帧已陈旧：请确认手机 App 在前台运行，否则采样将记录空帧。" });
+        } else {
+          diags.push({ level: "ok", text: "手机推流链路在线（" + (deviceStatus.host || "") + ":" + (deviceStatus.port || "") + "），可执行定时长传输采样。" });
+        }
+        if (t.phone_capture_fps && t.pc_receive_fps && t.pc_receive_fps < t.phone_capture_fps * 0.7) {
+          diags.push({ level: "warn", text: "主机接收帧率显著低于手机采集帧率，可能存在局域网 Wi-Fi 带宽拥塞或丢帧。" });
+        }
+        if (status && status.has_record && !status.running && (t.phone_capture_fps === null || t.phone_capture_fps === undefined)) {
+          diags.push({ level: "warn", text: "最近一次采样窗口内未收到有效帧，报告传输字段为空。" });
+        }
+        diags.push({ level: "info", text: "手机推理耗时、硬件执行耗时与功耗尚未接入主机端，当前保持诚实“未采集 / 不支持”状态。" });
+
+        diagEl.innerHTML = '<div class="tr-check-list">' + diags.map(function (d) {
+          var dot = d.level === "ok" ? "status-dot--green" : (d.level === "warn" ? "status-dot--amber" : "");
+          return '<div class="tr-check-row"><span class="status-dot ' + dot + '" style="margin-top:5px"></span><span>' + esc(d.text) + "</span></div>";
+        }).join("") + "</div>";
+
+        renderTraceSvg();
+      }
+
+      function renderControls() {
+        var running = Boolean(status && status.running);
+        var hasRecord = Boolean(status && status.has_record);
+        var phase = (status && status.phase) || "idle";
+
+        var phaseMap = {
+          idle: ["badge-neutral", "空闲"],
+          warmup: ["badge-info", "预热中"],
+          sampling: ["badge-success", "采样中"],
+          finished: ["badge-success", "已完成"],
+        };
+        var found = phaseMap[phase] || ["badge-neutral", phase];
+        phaseBadge.innerHTML = '<span class="badge ' + found[0] + '">' + esc(found[1]) + "</span>";
+
+        warmupInput.disabled = running;
+        durationInput.disabled = running;
+        startBtn.disabled = running;
+        startBtn.innerHTML = running ? "采样中…" : (ico("play", 12) + " 开始采样");
+        stopBtn.disabled = !running;
+
+        Object.keys(exportButtons).forEach(function (k) { exportButtons[k].disabled = !hasRecord; });
+
+        var totalPlan = (status && status.total) || Number(durationInput.value) || 60;
+        if (running) {
+          if (phase === "warmup") {
+            var warm = Number(status.warmup_seconds) || 0;
+            var warmed = Math.max(0, Math.min(warm, warm - (Number(status.elapsed) || 0)));
+            timerText.textContent = "预热 " + mmss(warmed) + " / " + mmss(warm);
+            progressText.textContent = "预热中（不计入最终统计），预热完成后自动进入正式采样窗口。";
+          } else {
+            timerText.textContent = mmss(status.elapsed) + " / " + mmss(totalPlan);
+            progressText.textContent = "正式采样中，每秒汇总真实传输帧率与丢帧。";
+          }
+          controlReason.textContent = "采样进行中，预热与时长已锁定以防口径漂移，可随时提前停止。";
+        } else if (hasRecord) {
+          timerText.textContent = mmss(status.elapsed) + " / " + mmss(totalPlan);
+          progressText.textContent = "最近一次采样已结束（实际采样 " + mmss(status.elapsed) + "），可在顶栏导出报告。";
+          controlReason.textContent = "可导出 CSV / 摘要 TXT / JSON，或发起新一轮采样。";
+        } else {
+          timerText.textContent = "00:00 / " + mmss(totalPlan);
+          progressText.textContent = "尚未开始采样。按“预热 → 固定时长”采样真实传输帧率。";
+          controlReason.textContent = (deviceStatus && deviceStatus.connected)
+            ? "手机推流已在线，点击顶栏“开始采样”启动性能测试。"
+            : "开始采样需先连接旧手机推流，离线时不会采集任何虚假数值。";
+        }
+
+        exportReason.textContent = !hasRecord
+          ? "尚无采样记录：完成至少 1 秒有效采样后解锁导出。"
+          : (running ? "测试进行中，结束后导出完整报告。" : "已生成采样记录，报告将保存在本机 exports 目录。");
+      }
+
+      function renderExportHistory() {
+        if (!exportHistory.length) {
+          exportHistEl.innerHTML = "";
+          return;
+        }
+        exportHistEl.innerHTML = '<div class="stack stack--sm" style="margin-top:6px">' + exportHistory.map(function (item, idx) {
+          return '<div class="tr-check-row is-ok" style="justify-content:space-between;align-items:center">' +
+            '<div style="min-width:0"><strong class="mono">' + esc(item.kind.toUpperCase()) + "</strong>" +
+            '<span class="mono" style="word-break:break-all;font-size:11px">' + esc(item.path) + "</span></div>" +
+            '<button class="btn btn-ghost btn-xs" type="button" data-copy-exp="' + idx + '">' + ico("copy", 12) + "</button>" +
+          "</div>";
+        }).join("") + "</div>";
+      }
+
+      exportHistEl.addEventListener("click", function (ev) {
+        var btn = ev.target.closest("[data-copy-exp]");
+        if (!btn) return;
+        var item = exportHistory[parseInt(btn.getAttribute("data-copy-exp"), 10)];
+        if (item) copySafe(item.path, "导出文件路径已复制");
       });
 
-      let reason = "";
-      if (!hasRecord) {
-        reason = "还没有测试记录：先运行一次性能测试，报告需要至少 1 秒有效数据。";
-      } else if (running) {
-        reason = "测试进行中：预热与时长已锁定，避免口径漂移。";
-      } else if (phase === "finished") {
-        const transport = (status.metrics && status.metrics.capture_and_transport) || {};
-        if (transport.phone_capture_fps === null || transport.phone_capture_fps === undefined) {
-          reason = "本次测试没有采集到帧，导出报告里传输指标会是空值。";
-        } else {
-          reason = "本次测试已结束，可以导出报告（产物保存在本机 exports 目录）。";
+      async function refreshStatus() {
+        if (disposed || pollInFlight) return;
+        pollInFlight = true;
+        try {
+          var res = await Promise.allSettled([
+            PVL.api("/api/perf/status"),
+            PVL.api("/api/device/status"),
+          ]);
+          if (disposed) return;
+          if (res[0].status === "fulfilled") {
+            status = res[0].value;
+            appendRealTracePoint(status);
+          }
+          if (res[1].status === "fulfilled") deviceStatus = res[1].value;
+        } finally {
+          pollInFlight = false;
         }
-      }
-      exportReason.textContent = reason;
-
-      if (running) {
-        if (phase === "warmup") {
-          const warmup = Number(status.warmup_seconds) || 0;
-          // elapsed 在预热期从 0 开始累加，因此"已预热 = warmup - elapsed"
-          const warmed = Math.max(0, Math.min(warmup, warmup - (Number(status.elapsed) || 0)));
-          progressText.textContent =
-            "预热中（不计入统计）：已预热 " + mmss(warmed) +
-            " / " + mmss(warmup) + "。预热数据不计入最终统计。";
-        } else {
-          progressText.textContent =
-            "采样中 " + mmss(status.elapsed) + " / " + mmss(status.total) +
-            "（预热 " + mmss(status.warmup_seconds) + " 已结束，预热数据不计入统计）。";
-        }
-      } else if (hasRecord) {
-        progressText.textContent =
-          "测试已结束：实际采样 " + mmss(status.elapsed) + " / 计划 " + mmss(status.total) +
-          "。导出后可用表格软件复核。";
-      } else {
-        progressText.textContent = "尚未开始测试。";
-      }
-
-      // 开始测试的前置条件说明（未连接手机时禁用并说明原因）
-      if (running) {
-        controlReason.textContent = "测试进行中，可以随时提前停止。";
-      } else {
-        controlReason.textContent =
-          "开始测试需要先连接手机：性能测试只统计真实推流数据，没有连接时采不到任何帧。";
-      }
-    }
-
-    function renderMetrics() {
-      const metrics = (status && status.metrics) || null;
-      if (!metrics) {
-        transportEl.innerHTML =
-          metricTile("手机采集帧率", null, " fps", "口径：手机 /ping 自报的采集帧率") +
-          metricTile("电脑接收帧率", null, " fps", "口径：电脑每秒成功解析的帧数") +
-          metricTile("电脑显示帧率", null, " fps", "口径：电脑实际绘制的帧数") +
-          metricTile("丢帧", null, "", "口径：被丢弃的旧帧，不是坏帧") +
-          metricTile("采样次数", null, "", "口径：采样窗口内的有效采样次数");
-        inferenceEl.innerHTML =
-          metricTile("推理帧率", null, " fps", "口径：手机端实测（本服务未接入）") +
-          metricTile("完成帧", null, "", "口径：手机端完成推理的帧数（未接入）") +
-          metricTile("跳过帧", null, "", "口径：来不及推理而跳过的帧数（未接入）") +
-          stageTile("预处理", null, "口径：手机端单帧预处理耗时（未接入）") +
-          stageTile("模型执行", null, "口径：手机端单帧模型执行耗时（未接入）") +
-          stageTile("后处理", null, "口径：手机端单帧后处理耗时（未接入）");
-        hardwareEl.innerHTML =
-          metricTile("命令数", null, "", "口径：测试期间发送的命令总数（未接入）") +
-          metricTile("已执行", null, "", "口径：控制器确认已执行的命令数（未接入）") +
-          stageTile("命令确认耗时", null, "口径：命令发送到控制器确认的耗时（未接入）");
-        procedureEl.innerHTML =
-          '<ul class="kv-list">' +
-          "<li><span>预热秒数</span><span>" + PVL.metricValue(null, " s", UNAVAILABLE) + "</span></li>" +
-          "<li><span>实际采样时长</span><span>" + PVL.metricValue(null, " s", UNAVAILABLE) + "</span></li>" +
-          "<li><span>客户端版本</span><span>未记录</span></li>" +
-          "<li><span>设备型号</span><span>未记录</span></li>" +
-          "<li><span>系统版本</span><span>未记录</span></li>" +
-          "</ul>";
-        return;
-      }
-      renderTransport(metrics);
-      renderInference(metrics);
-      renderHardware(metrics);
-      renderProcedure(metrics);
-    }
-
-    // ------------------------------------------------------------------
-    // 数据加载
-    // ------------------------------------------------------------------
-
-    async function refreshStatus() {
-      if (disposed) return;
-      try {
-        status = await PVL.api("/api/perf/status");
-      } catch (error) {
         if (disposed) return;
-        const info = PVL.describeError(error);
-        progressText.textContent = "无法读取性能状态：" + info.message;
-        return;
+        renderControls();
+        renderMetrics();
       }
-      if (disposed) return;
+
+      async function runExport(kind) {
+        var btn = exportButtons[kind];
+        var idleHtml = { csv: ico("download", 12) + " CSV", txt: "摘要 TXT", json: "JSON" }[kind];
+        btn.disabled = true;
+        btn.textContent = "导出中…";
+        try {
+          var data = await PVL.api("/api/perf/export?kind=" + encodeURIComponent(kind));
+          var p = (data && data.path) || "";
+          if (p) {
+            exportHistory.unshift({ kind: kind, path: p });
+            exportHistory = exportHistory.slice(0, 6);
+            renderExportHistory();
+            PVL.toast("已导出：" + p, "success");
+          } else {
+            PVL.toast("导出完成，但未返回路径", "warning");
+          }
+        } catch (error) {
+          PVL.toast("导出失败：" + PVL.describeError(error).message, "danger");
+        } finally {
+          if (!disposed) {
+            btn.innerHTML = idleHtml;
+            renderControls();
+          }
+        }
+      }
+
+      // ---- 事件绑定 ----
+      startBtn.addEventListener("click", async function () {
+        var warmup = parseFloat(warmupInput.value);
+        var duration = parseFloat(durationInput.value);
+        if (!(warmup >= 0 && warmup <= 60)) { PVL.toast("预热秒数需在 0–60 之间", "warning"); return; }
+        if (!(duration >= 1 && duration <= 3600)) { PVL.toast("时长秒数需在 1–3600 之间", "warning"); return; }
+        startBtn.disabled = true;
+        startBtn.textContent = "启动中…";
+        try {
+          status = await PVL.api("/api/perf/start", { method: "POST", body: { warmup: warmup, duration: duration } });
+          traceSeries = [];
+          lastSampleCount = -1;
+          PVL.toast("性能采样已启动（预热阶段）", "success");
+          await refreshStatus();
+        } catch (error) {
+          var info = PVL.describeError(error);
+          controlReason.textContent = "无法启动采样：" + info.message;
+          PVL.toast("无法启动采样：" + info.message, "danger");
+          await refreshStatus();
+        } finally {
+          if (!disposed) renderControls();
+        }
+      });
+
+      stopBtn.addEventListener("click", async function () {
+        stopBtn.disabled = true;
+        stopBtn.textContent = "停止中…";
+        try {
+          status = await PVL.api("/api/perf/stop", { method: "POST" });
+          PVL.toast("已停止采样，可导出报告", "info");
+          await refreshStatus();
+        } catch (error) {
+          PVL.toast("停止失败：" + PVL.describeError(error).message, "danger");
+        } finally {
+          if (!disposed) {
+            stopBtn.innerHTML = ico("stopSquare", 12) + " 停止";
+            renderControls();
+          }
+        }
+      });
+
+      Object.keys(exportButtons).forEach(function (k) {
+        exportButtons[k].addEventListener("click", function () { runExport(k); });
+      });
+
       renderControls();
       renderMetrics();
-    }
+      await refreshStatus();
 
-    async function runExport(kind) {
-      const button = exportButtons[kind];
-      const idleText = { csv: "导出 CSV", txt: "导出摘要 txt", json: "导出 JSON" }[kind];
-      button.disabled = true;
-      button.textContent = "导出中…";
-      try {
-        const data = await PVL.api("/api/perf/export?kind=" + encodeURIComponent(kind));
-        const path = (data && data.path) || "";
-        if (path) {
-          PVL.toast("已导出：" + path, "success");
-        } else {
-          PVL.toast("导出完成，但服务端没有返回文件路径", "warning");
-        }
-      } catch (error) {
-        const info = PVL.describeError(error);
-        PVL.toast("导出失败：" + info.message, "danger");
-      } finally {
-        button.textContent = idleText;
-        renderControls();
-      }
-    }
+      timer = setInterval(refreshStatus, POLL_MS);
 
-    // ------------------------------------------------------------------
-    // 事件绑定
-    // ------------------------------------------------------------------
-
-    startBtn.addEventListener("click", async function () {
-      const warmup = parseFloat(warmupInput.value);
-      const duration = parseFloat(durationInput.value);
-      if (!(warmup >= 0 && warmup <= 60)) {
-        PVL.toast("预热秒数需要在 0–60 之间", "warning");
-        return;
-      }
-      if (!(duration >= 1 && duration <= 3600)) {
-        PVL.toast("时长秒数需要在 1–3600 之间", "warning");
-        return;
-      }
-      startBtn.disabled = true;
-      startBtn.textContent = "启动中…";
-      try {
-        status = await PVL.api("/api/perf/start", {
-          method: "POST",
-          body: { warmup: warmup, duration: duration },
-        });
-        PVL.toast("性能测试已开始，正在预热", "success");
-        await refreshStatus();
-      } catch (error) {
-        const info = PVL.describeError(error);
-        // 未连接手机时把真实原因显示在控制条上，同时弹出提示
-        controlReason.textContent = "无法开始测试：" + info.message +
-          (info.hint ? "（" + info.hint + "）" : "");
-        PVL.toast("无法开始测试：" + info.message, "danger");
-        await refreshStatus();
-      } finally {
-        renderControls();
-      }
-    });
-
-    stopBtn.addEventListener("click", async function () {
-      stopBtn.disabled = true;
-      stopBtn.textContent = "停止中…";
-      try {
-        status = await PVL.api("/api/perf/stop", { method: "POST" });
-        PVL.toast("测试已停止，可以导出报告", "info");
-        await refreshStatus();
-      } catch (error) {
-        const info = PVL.describeError(error);
-        PVL.toast("停止失败：" + info.message, "danger");
-        await refreshStatus();
-      } finally {
-        renderControls();
-      }
-    });
-
-    Object.keys(exportButtons).forEach(function (kind) {
-      exportButtons[kind].addEventListener("click", function () { runExport(kind); });
-    });
-
-    // ------------------------------------------------------------------
-    // 启动
-    // ------------------------------------------------------------------
-
-    renderControls();
-    renderMetrics();
-    await refreshStatus();
-
-    timer = setInterval(function () {
-      refreshStatus();
-    }, POLL_MS);
-
-    return function cleanup() {
-      disposed = true;
-      if (timer) {
-        clearInterval(timer);
-        timer = null;
-      }
-    };
-  },
-};
+      return function cleanup() {
+        disposed = true;
+        if (timer) { clearInterval(timer); timer = null; }
+      };
+    },
+  };
+})();

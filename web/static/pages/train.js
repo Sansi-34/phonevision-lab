@@ -1,834 +1,777 @@
 /**
- * PhoneVision Lab Web — 模型训练页。
+ * RePhone AI — 模型训练工作台（Phase 4：专业 ML 实验三区布局）
  *
- * 目标：把"等待型任务"的三个阶段讲清楚——
- *   开始前：环境是否就绪、数据集是否已划分（缺什么就写什么，不只灰掉按钮）；
- *   训练中：真实进度（epoch/step/percent）、真实指标（没有就显示"— 未采集"）、真实日志；
- *   结束后：能否导出的明确结论，以及一致性校验的真实结果。
- *
- * 数据来源（全部来自后端，前端不缓存、不推算）：
- *   GET  /api/train/environment  训练环境检测（TensorFlow / GPU / 缺失原因）
- *   POST /api/train/start        启动训练（后台线程，页面不阻塞）
- *   GET  /api/train/status       进度快照（每 1.5 秒轮询）
- *   POST /api/train/cancel       协作式取消
- *   POST /api/train/export       导出模型包（后台线程）
+ * 布局结构：
+ *   - 上下文工作流衔接条（+ 第 5 课原理参考）
+ *   - 顶部工具栏：MobileNetV3Small 标识、计算位置声明（本地计算主机，非旧手机）、运行控制
+ *   - 左栏（316px）：本地依赖检测、数据集前置就绪清单、MobileNetV3Small 真实训练参数
+ *   - 右主区：
+ *       上：进度条 + 5 项等宽数字核心指标 + 真实 Loss/Accuracy SVG 曲线画布 + 模型导出与一致性校验
+ *       下：训练日志实时终端（错误/警告高亮、智能滚底）
  *
  * 诚实边界：
- *   - 未安装 TensorFlow → 环境卡显示 reason + fix_command，开始训练禁用并写明原因；
- *   - 指标为 null → PVL.metricValue(null) 显示"— 未采集"，绝不用 0 或示例值填充；
- *   - 训练未成功完成（state !== done）→ 不显示"导出成功"，导出按钮禁用；
- *   - 导出一致性校验只展示后端回传的 max_abs_error / top1_agreement / passed，不自行判定。
+ *   - 明确标注训练发生在本地计算主机，不是旧手机；
+ *   - 未检测到 GPU 时仅提供 CPU，绝不虚构 GPU 加速；
+ *   - 后端 /api/train/status 仅返回实时快照，训练中按真实 Epoch 追加点绘制曲线，无数据时明确展示空态不画假曲线；
+ *   - 仅训练完成（state === "done"）才允许导出，一致性校验原样展示后端实测值。
  */
-window.PVL_PAGES = window.PVL_PAGES || {};
+(function () {
+  "use strict";
 
-window.PVL_PAGES.train = {
-  render: async function (root, params) {
-    const POLL_MS = 1500;
-    const LOG_LIMIT = 200;
-    const DEFAULT_PARAMS = {
-      epochs: 15,
-      batch_size: 16,
-      input_size: 224,
-      learning_rate: 0.001,
-      fine_tune_last_n: 20,
-      seed: 1234,
-      device: "cpu",
-    };
-    const INPUT_SIZES = [160, 192, 224];
+  function ico(name, size) {
+    return (window.PVL && PVL.icon) ? PVL.icon(name, size || 14) : "";
+  }
 
-    // 页面级可变状态：离开页面时由 cleanup 置位，避免定时器回调再写 DOM
-    let disposed = false;
-    let env = null;
-    let envLoadError = "";
-    let status = null;
-    let renderedLogCount = 0;
-    let logPinnedToBottom = true;
-    let timer = null;
+  function wfBar() {
+    return (window.PVL && PVL.workflowBar) ? PVL.workflowBar("train") : "";
+  }
 
-    // ------------------------------------------------------------------
-    // 小工具
-    // ------------------------------------------------------------------
+  function copySafe(text, msg) {
+    if (window.PVL && PVL.copyText) {
+      PVL.copyText(text, msg);
+      return;
+    }
+    PVL.toast("当前环境不支持自动复制", "warning");
+  }
 
-    function copyText(text, okMessage) {
-      if (!text) {
-        PVL.toast("没有可复制的内容", "warning");
-        return;
+  window.PVL_PAGES = window.PVL_PAGES || {};
+
+  window.PVL_PAGES.train = {
+    render: async function (root) {
+      var esc = PVL.escapeHtml;
+      var POLL_MS = 1500;
+      var LOG_LIMIT = 200;
+      var INPUT_SIZES = [160, 192, 224];
+
+      var disposed = false;
+      var env = null;
+      var envLoadError = "";
+      var status = null;
+      var preconditions = { opened: false, splitExists: false, classes: [], datasetName: "", train: null, val: null };
+      var renderedLogCount = 0;
+      var logPinnedToBottom = true;
+      var timer = null;
+      var pollInFlight = false;
+      // 真实采样曲线点：仅由 /api/train/status 实测返回追加，绝不预填示例值
+      var historyRunKey = "";
+      var historyPoints = [];
+
+      function stateBadge(state) {
+        var map = {
+          idle: ["badge-neutral", "空闲"],
+          running: ["badge-info", "训练中"],
+          cancelling: ["badge-warning", "取消中"],
+          done: ["badge-success", "训练完成"],
+          cancelled: ["badge-warning", "已取消"],
+          error: ["badge-danger", "训练失败"],
+        };
+        var found = map[state] || ["badge-neutral", state || "未知"];
+        return '<span class="badge ' + found[0] + '">' + esc(found[1]) + "</span>";
       }
-      const done = function () { PVL.toast(okMessage || "已复制", "success"); };
-      const failed = function () {
-        PVL.toast("浏览器不允许自动复制，请手动选中复制", "warning");
-      };
-      if (navigator.clipboard && navigator.clipboard.writeText) {
-        navigator.clipboard.writeText(text).then(done, failed);
-        return;
+
+      function exportStateBadge(state) {
+        var map = {
+          idle: ["badge-neutral", "未导出"],
+          running: ["badge-info", "导出中…"],
+          done: ["badge-success", "已导出"],
+          error: ["badge-danger", "导出失败"],
+        };
+        var found = map[state] || ["badge-neutral", state || "未知"];
+        return '<span class="badge ' + found[0] + '">' + esc(found[1]) + "</span>";
       }
-      try {
-        const area = document.createElement("textarea");
-        area.value = text;
-        area.setAttribute("readonly", "");
-        area.style.position = "fixed";
-        area.style.opacity = "0";
-        document.body.appendChild(area);
-        area.select();
-        document.execCommand("copy");
-        area.remove();
-        done();
-      } catch (error) {
-        failed();
-      }
-    }
 
-    function stateBadge(state) {
-      const map = {
-        idle: ["badge-neutral", "未开始"],
-        running: ["badge-info", "训练中"],
-        cancelling: ["badge-warning", "正在取消"],
-        done: ["badge-success", "训练完成"],
-        cancelled: ["badge-warning", "已取消"],
-        error: ["badge-danger", "训练失败"],
-      };
-      const found = map[state] || ["badge-neutral", state || "未知"];
-      return '<span class="badge ' + found[0] + '">' + PVL.escapeHtml(found[1]) + "</span>";
-    }
+      root.innerHTML =
+        '<div class="studio-ide" id="tr-ide">' +
+          wfBar() +
 
-    function exportStateBadge(state) {
-      const map = {
-        idle: ["badge-neutral", "未导出"],
-        running: ["badge-info", "导出中…"],
-        done: ["badge-success", "已导出"],
-        error: ["badge-danger", "导出失败"],
-      };
-      const found = map[state] || ["badge-neutral", state || "未知"];
-      return '<span class="badge ' + found[0] + '">' + PVL.escapeHtml(found[1]) + "</span>";
-    }
-
-    function setBusy(node, busy, busyText, idleText) {
-      if (!node) return;
-      node.disabled = busy;
-      node.textContent = busy ? busyText : idleText;
-    }
-
-    // ------------------------------------------------------------------
-    // 页面骨架
-    // ------------------------------------------------------------------
-
-    root.appendChild(PVL.el(
-      '<section class="page-head">' +
-        "<h1>模型训练</h1>" +
-        '<p class="page-lede">' +
-          "用迁移学习把一个轻量图像分类模型训出来，再导出成手机可导入的模型包。" +
-          "训练跑在本地服务后台线程里，本页面可以关闭或切走，不影响训练继续。" +
-        "</p>" +
-      "</section>"
-    ));
-
-    root.appendChild(PVL.el(
-      '<div class="banner banner-info">' +
-        "<strong>训练在哪里运行</strong>" +
-        "<p>训练由本地服务在后台线程执行，不阻塞页面：你可以切到其他页面，训练与导出都会继续。</p>" +
-        "<p>未安装 TensorFlow 时无法训练。本页会显示缺少什么、怎么安装，而不是留一个不能点的按钮。</p>" +
-      "</div>"
-    ));
-
-    // ---- 环境卡片 ----
-    const envCard = PVL.el(
-      '<section class="card">' +
-        '<div class="card-header">' +
-          '<h2 class="card-title">训练环境</h2>' +
-          '<span id="train-env-badge"></span>' +
-        "</div>" +
-        '<div class="card-body" id="train-env-body">' +
-          '<div class="skeleton skeleton-block"></div>' +
-        "</div>" +
-      "</section>"
-    );
-    root.appendChild(envCard);
-
-    // ---- 数据集前置条件 ----
-    const preCard = PVL.el(
-      '<section class="card">' +
-        '<div class="card-header"><h2 class="card-title">训练前置条件</h2></div>' +
-        '<div class="card-body" id="train-pre-body">' +
-          '<div class="skeleton skeleton-block"></div>' +
-        "</div>" +
-      "</section>"
-    );
-    root.appendChild(preCard);
-
-    // ---- 参数卡片 ----
-    const paramsCard = PVL.el(
-      '<section class="card">' +
-        '<div class="card-header"><h2 class="card-title">训练参数</h2></div>' +
-        '<div class="card-body">' +
-          '<div class="field-grid">' +
-            '<div class="field">' +
-              '<label class="field-label" for="train-epochs">Epochs（训练轮数）</label>' +
-              '<input class="field-input" id="train-epochs" type="number" min="1" max="50" step="1" value="15">' +
-              '<p class="field-hint">样本少时 10–15 足够，过多容易过拟合。</p>' +
+          // ---- 顶部实验工具栏 ---- //
+          '<div class="studio-toolbar">' +
+            '<div class="studio-toolbar__group">' +
+              '<span class="studio-toolbar__title">MobileNetV3Small 图像分类训练</span>' +
+              '<span class="badge badge-neutral" title="浏览器与旧手机不执行训练，全部梯度计算在本地主机 Python 服务后台完成">' +
+                ico("server", 12) + " 运行于本地计算主机（非旧手机）</span>" +
+              '<span id="train-state-badge">' + stateBadge("idle") + "</span>" +
             "</div>" +
-            '<div class="field">' +
-              '<label class="field-label" for="train-batch">Batch（每批样本数）</label>' +
-              '<input class="field-input" id="train-batch" type="number" min="4" max="64" step="4" value="16">' +
-              '<p class="field-hint">内存不够就调小；太小会让训练变慢且不稳定。</p>' +
+            '<div class="studio-toolbar__group">' +
+              '<button class="btn btn-primary btn-xs" type="button" id="train-start" disabled>' + ico("play", 12) + " 开始训练</button>" +
+              '<button class="btn btn-danger btn-xs" type="button" id="train-cancel" hidden>' + ico("stopSquare", 12) + " 取消训练</button>" +
+              '<a class="btn btn-secondary btn-xs" href="#/deploy">' + ico("packageBox", 12) + " 端侧部署</a>" +
             "</div>" +
-            '<div class="field">' +
-              '<label class="field-label" for="train-input">Input（输入尺寸）</label>' +
-              '<select class="field-select" id="train-input">' +
-                '<option value="160">160 px</option>' +
-                '<option value="192">192 px</option>' +
-                '<option value="224" selected>224 px</option>' +
-              "</select>" +
-              '<p class="field-hint">旧手机建议 160–192；224 兼容 ImageNet 预训练权重。</p>' +
-            "</div>" +
-            "</div>" +
-            '<div class="field">' +
-              '<button class="btn btn-ghost btn-sm" type="button" id="train-advanced-toggle" ' +
-              'aria-expanded="false" aria-controls="train-advanced">高级设置 ▾</button>' +
           "</div>" +
-          '<div id="train-advanced" hidden>' +
-            '<div class="field-grid">' +
-              '<div class="field">' +
-                '<label class="field-label" for="train-lr">学习率（learning rate）</label>' +
-                '<input class="field-input" id="train-lr" type="number" min="0.00001" max="0.1" step="0.0001" value="0.001">' +
-                '<p class="field-hint">默认 1e-3。调大可能不收敛，调小会变慢。</p>' +
-              "</div>" +
-              '<div class="field">' +
-                '<label class="field-label" for="train-finetune">微调最后 N 层</label>' +
-                '<input class="field-input" id="train-finetune" type="number" min="0" max="200" step="1" value="20">' +
-                '<p class="field-hint">解冻骨干网最后若干层做微调；0 表示只训练分类头。</p>' +
-              "</div>" +
-              '<div class="field">' +
-                '<label class="field-label" for="train-seed">随机种子</label>' +
-                '<input class="field-input" id="train-seed" type="number" min="0" max="999999" step="1" value="1234">' +
-                '<p class="field-hint">固定种子保证训练可复现（CPU 路径完整）。</p>' +
-              "</div>" +
-              '<div class="field">' +
-                '<label class="field-label" for="train-device">训练设备</label>' +
-                '<select class="field-select" id="train-device">' +
-                  '<option value="cpu" selected>CPU</option>' +
-                "</select>" +
-                '<p class="field-hint" id="train-device-hint">正在检测 GPU…</p>' +
-              '</div>' +
-            '</div>' +
-          '</div>' +
-          '<div class="card-footer">' +
-            '<button class="btn btn-primary" type="button" id="train-start">开始训练</button>' +
-            '<button class="btn btn-secondary" type="button" id="train-cancel" hidden>取消训练</button>' +
-            '<span class="field-hint" id="train-start-reason"></span>' +
-          '</div>' +
-        '</section>'
-    );
-    root.appendChild(paramsCard);
 
-    // ---- 进度卡片 ----
-    const progressCard = PVL.el(
-      '<section class="card">' +
-        '<div class="card-header">' +
-          '<h2 class="card-title">训练进度</h2>' +
-          '<span id="train-state-badge"></span>' +
-        "</div>" +
-        '<div class="card-body">' +
-          '<div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" ' +
-            'aria-valuenow="0" aria-label="训练进度" id="train-progress">' +
-            '<div class="progress-bar" id="train-progress-bar" style="width:0%"></div>' +
+          // ---- 主分栏：左训练配置与前置 ｜ 右运行监控与日志终端 ---- //
+          '<div class="studio-split">' +
+
+            // === 左栏：前置检查与训练参数 === //
+            '<aside class="studio-pane studio-pane--left-wide" aria-label="训练配置与环境检测">' +
+              '<div class="studio-pane__head">' +
+                "<span>环境、数据与参数配置</span>" +
+                '<button class="btn btn-ghost btn-xs" type="button" id="train-recheck-btn">' + ico("refresh", 12) + " 刷新</button>" +
+              "</div>" +
+              '<div class="studio-pane__body">' +
+
+                // 1. 本地训练环境
+                '<div class="studio-section">' +
+                  '<div class="studio-section__head">' +
+                    "<span>本地计算主机依赖</span>" +
+                    '<span id="train-env-badge"><span class="badge badge-neutral">检测中…</span></span>' +
+                  "</div>" +
+                  '<div id="train-env-body"><p class="field-hint">正在探测本地 Python / TensorFlow 环境…</p></div>' +
+                "</div>" +
+
+                // 2. 数据集前置条件
+                '<div class="studio-section">' +
+                  '<div class="studio-section__head">' +
+                    "<span>数据集前置条件</span>" +
+                    '<a class="btn btn-ghost btn-xs" href="#/dataset">数据集页</a>' +
+                  "</div>" +
+                  '<div id="train-pre-body"><p class="field-hint">正在读取当前打开的数据集…</p></div>' +
+                "</div>" +
+
+                // 3. MobileNetV3Small 参数
+                '<div class="studio-section">' +
+                  '<div class="studio-section__head">' +
+                    "<span>MobileNetV3Small 超参数</span>" +
+                    '<span class="mono" style="font-size:11px;color:var(--text-tertiary)">迁移学习</span>' +
+                  "</div>" +
+                  '<div class="wb-quick-form__row">' +
+                    '<div class="field">' +
+                      '<label class="field-label" for="train-epochs">Epochs (1–50)</label>' +
+                      '<input class="field-input mono" id="train-epochs" type="number" min="1" max="50" step="1" value="15">' +
+                    "</div>" +
+                    '<div class="field">' +
+                      '<label class="field-label" for="train-batch">Batch (4–64)</label>' +
+                      '<input class="field-input mono" id="train-batch" type="number" min="4" max="64" step="4" value="16">' +
+                    "</div>" +
+                  "</div>" +
+                  '<div class="field">' +
+                    '<label class="field-label" for="train-input">输入分辨率（px）</label>' +
+                    '<select class="field-select mono" id="train-input">' +
+                      '<option value="160">160 × 160（旧手机更轻量）</option>' +
+                      '<option value="192">192 × 192（均衡）</option>' +
+                      '<option value="224" selected>224 × 224（ImageNet 默认）</option>' +
+                    "</select>" +
+                  "</div>" +
+
+                  '<details class="lab-fold" id="train-adv-details">' +
+                    "<summary><span>高级参数（学习率 · 微调层 · 设备）</span><span>▾</span></summary>" +
+                    '<div class="lab-fold__body">' +
+                      '<div class="wb-quick-form__row">' +
+                        '<div class="field">' +
+                          '<label class="field-label" for="train-lr">学习率</label>' +
+                          '<input class="field-input mono" id="train-lr" type="number" min="0.00001" max="0.1" step="0.0001" value="0.001">' +
+                        "</div>" +
+                        '<div class="field">' +
+                          '<label class="field-label" for="train-finetune">微调最后 N 层</label>' +
+                          '<input class="field-input mono" id="train-finetune" type="number" min="0" max="200" step="1" value="20">' +
+                        "</div>" +
+                      "</div>" +
+                      '<div class="wb-quick-form__row">' +
+                        '<div class="field">' +
+                          '<label class="field-label" for="train-seed">随机种子</label>' +
+                          '<input class="field-input mono" id="train-seed" type="number" min="0" max="999999" step="1" value="1234">' +
+                        "</div>" +
+                        '<div class="field">' +
+                          '<label class="field-label" for="train-device">计算设备</label>' +
+                          '<select class="field-select" id="train-device"><option value="cpu" selected>CPU</option></select>' +
+                        "</div>" +
+                      "</div>" +
+                      '<p class="field-hint" id="train-device-hint">正在检测 GPU…</p>' +
+                    "</div>" +
+                  "</details>" +
+
+                  '<div class="dev-note-line" id="train-start-reason">正在检查前置条件…</div>' +
+                "</div>" +
+
+              "</div>" +
+            "</aside>" +
+
+            // === 右主区：运行监控 + 曲线 + 导出 + 训练日志终端 === //
+            '<section class="studio-pane studio-pane--center tr-monitor" aria-label="训练监控与日志">' +
+              '<div class="tr-monitor__top">' +
+
+                // 进度栏
+                '<div class="stack stack--sm">' +
+                  '<div class="row row--between">' +
+                    '<span class="studio-toolbar__title" style="font-size:13px">运行进度与实时指标</span>' +
+                    '<span class="studio-toolbar__meta" id="train-progress-text">尚未开始训练</span>' +
+                  "</div>" +
+                  '<div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="训练进度" id="train-progress">' +
+                    '<div class="progress-bar" id="train-progress-bar" style="width:0%"></div>' +
+                  "</div>" +
+                "</div>" +
+
+                // 5 项核心指标条
+                '<div class="tr-metric-strip" id="train-metrics"></div>' +
+
+                // Loss & Accuracy 曲线面板（仅真实采样点，绝无假曲线）
+                '<div class="tr-chart-panel">' +
+                  '<div class="tr-chart-panel__head">' +
+                    '<span>训练曲线（Loss & 准确率）</span>' +
+                    '<div class="tr-chart-panel__legend">' +
+                      '<span><i class="tr-legend-dot" style="background:var(--text-primary)"></i>训练集</span>' +
+                      '<span><i class="tr-legend-dot" style="background:var(--accent)"></i>验证集</span>' +
+                      '<span class="mono" id="train-curve-count">0 个采样点</span>' +
+                    "</div>" +
+                  "</div>" +
+                  '<div class="tr-chart-grid">' +
+                    '<div class="tr-chart-slot">' +
+                      '<span class="field-label">Loss 曲线</span>' +
+                      '<div id="train-loss-chart" style="flex:1;display:flex"></div>' +
+                    "</div>" +
+                    '<div class="tr-chart-slot">' +
+                      '<span class="field-label">准确率曲线</span>' +
+                      '<div id="train-acc-chart" style="flex:1;display:flex"></div>' +
+                    "</div>" +
+                  "</div>" +
+                "</div>" +
+
+                // 训练结果与 TFLite 模型导出区
+                '<div class="tr-export-bar">' +
+                  '<div class="row row--between">' +
+                    '<div class="studio-toolbar__group">' +
+                      '<span class="studio-toolbar__title" style="font-size:13px">模型导出与一致性校验（TFLite float16）</span>' +
+                      '<span id="train-export-badge">' + exportStateBadge("idle") + "</span>" +
+                    "</div>" +
+                    '<div class="studio-toolbar__group">' +
+                      '<button class="btn btn-ghost btn-xs" type="button" id="train-export-copy" hidden>' + ico("copy", 12) + " 复制模型包路径</button>" +
+                      '<button class="btn btn-primary btn-xs" type="button" id="train-export" disabled>' + ico("download", 12) + " 导出模型包</button>" +
+                    "</div>" +
+                  "</div>" +
+                  '<div id="train-export-body"></div>' +
+                  '<p class="field-hint" id="train-export-reason"></p>' +
+                "</div>" +
+
+              "</div>" +
+
+              // 底部训练日志终端
+              '<section class="tr-terminal" aria-label="训练日志终端">' +
+                '<div class="tr-terminal__head">' +
+                  '<span class="row" style="gap:6px">' + ico("terminal", 13) + " 训练输出日志（本地后台线程）</span>" +
+                  '<button class="btn btn-ghost btn-xs" type="button" id="train-log-bottom">滚至底部</button>' +
+                "</div>" +
+                '<div class="tr-terminal__body" id="train-log" role="log" aria-live="off">还没有开始训练。训练在本地主机后台线程运行，切换页面不会中断任务。</div>' +
+              "</section>" +
+            "</section>" +
+
           "</div>" +
-          '<p class="field-hint" id="train-progress-text">尚未开始训练。</p>' +
-          '<div class="metric-grid" id="train-metrics"></div>' +
-          '<h3 class="card-subtitle">训练日志</h3>' +
-          '<div class="log-console" id="train-log" role="log" aria-live="off" ' +
-            'aria-label="训练日志">还没有开始训练。</div>' +
-          '</div>' +
-        '</section>'
-    );
-    root.appendChild(progressCard);
+        "</div>";
 
-    // ---- 导出卡片 ----
-    const exportCard = PVL.el(
-      '<section class="card">' +
-        '<div class="card-header">' +
-          '<h2 class="card-title">导出模型包</h2>' +
-          '<span id="train-export-badge"></span>' +
-        "</div>" +
-        '<div class="card-body" id="train-export-body"></div>' +
-        '<div class="card-footer">' +
-          '<button class="btn btn-primary" type="button" id="train-export">导出模型包</button>' +
-          '<button class="btn btn-ghost btn-sm" type="button" id="train-export-copy" hidden>复制模型包路径</button>' +
-          '<span class="field-hint" id="train-export-reason"></span>' +
-        '</div>' +
-      '</section>'
-    );
-    root.appendChild(exportCard);
+      // ---- DOM 引用 ----
+      var envBadge = root.querySelector("#train-env-badge");
+      var envBody = root.querySelector("#train-env-body");
+      var preBody = root.querySelector("#train-pre-body");
+      var recheckBtn = root.querySelector("#train-recheck-btn");
+      var deviceSelect = root.querySelector("#train-device");
+      var deviceHint = root.querySelector("#train-device-hint");
+      var startBtn = root.querySelector("#train-start");
+      var cancelBtn = root.querySelector("#train-cancel");
+      var startReason = root.querySelector("#train-start-reason");
+      var stateBadgeEl = root.querySelector("#train-state-badge");
+      var progressEl = root.querySelector("#train-progress");
+      var progressBar = root.querySelector("#train-progress-bar");
+      var progressText = root.querySelector("#train-progress-text");
+      var metricsEl = root.querySelector("#train-metrics");
+      var lossChartHost = root.querySelector("#train-loss-chart");
+      var accChartHost = root.querySelector("#train-acc-chart");
+      var curveCountEl = root.querySelector("#train-curve-count");
+      var logEl = root.querySelector("#train-log");
+      var logBottomBtn = root.querySelector("#train-log-bottom");
+      var exportBadge = root.querySelector("#train-export-badge");
+      var exportBody = root.querySelector("#train-export-body");
+      var exportBtn = root.querySelector("#train-export");
+      var exportCopyBtn = root.querySelector("#train-export-copy");
+      var exportReasonEl = root.querySelector("#train-export-reason");
 
-    const envBadge = envCard.querySelector("#train-env-badge");
-    const envBody = envCard.querySelector("#train-env-body");
-    const preBody = preCard.querySelector("#train-pre-body");
-    const advancedToggle = paramsCard.querySelector("#train-advanced-toggle");
-    const advancedPanel = paramsCard.querySelector("#train-advanced");
-    const deviceSelect = paramsCard.querySelector("#train-device");
-    const deviceHint = paramsCard.querySelector("#train-device-hint");
-    const startBtn = paramsCard.querySelector("#train-start");
-    const cancelBtn = paramsCard.querySelector("#train-cancel");
-    const startReason = paramsCard.querySelector("#train-start-reason");
-    const stateBadgeEl = progressCard.querySelector("#train-state-badge");
-    const progressEl = progressCard.querySelector("#train-progress");
-    const progressBar = progressCard.querySelector("#train-progress-bar");
-    const progressText = progressCard.querySelector("#train-progress-text");
-    const metricsEl = progressCard.querySelector("#train-metrics");
-    const logEl = progressCard.querySelector("#train-log");
-    const exportBadge = exportCard.querySelector("#train-export-badge");
-    const exportBody = exportCard.querySelector("#train-export-body");
-    const exportBtn = exportCard.querySelector("#train-export");
-    const exportCopyBtn = exportCard.querySelector("#train-export-copy");
-    const exportReasonEl = exportCard.querySelector("#train-export-reason");
-
-    // ------------------------------------------------------------------
-    // 环境卡片
-    // ------------------------------------------------------------------
-
-    function renderEnvironment() {
-      if (envLoadError) {
-        envBadge.innerHTML = '<span class="badge badge-danger">检测失败</span>';
-        envBody.innerHTML =
-          '<div class="banner banner-danger"><strong>无法读取训练环境</strong>' +
-          "<p>" + PVL.escapeHtml(envLoadError) + "</p>" +
-          "<p>请确认本地服务正在运行，然后刷新页面重试。</p></div>";
-        return;
-      }
-      if (!env) {
-        envBadge.innerHTML = '<span class="badge badge-neutral">检测中…</span>';
-        return;
+      function setBusy(node, busy, busyText, idleHtml) {
+        if (!node) return;
+        node.disabled = busy;
+        if (busy) node.textContent = busyText;
+        else node.innerHTML = idleHtml;
       }
 
-      envBadge.innerHTML = env.ready
-        ? '<span class="badge badge-success">环境就绪</span>'
-        : '<span class="badge badge-danger">环境不可用</span>';
-
-      const missing = (env.missing || []).join("、");
-      let html =
-        '<ul class="kv-list">' +
-        "<li><span>TensorFlow</span><span>" +
-        (env.tensorflow
-          ? PVL.escapeHtml(env.tensorflow_version || "已安装（版本未知）")
-          : '<span class="badge badge-danger">未检测到</span>') +
-        "</span></li>" +
-        "<li><span>GPU</span><span>" +
-        (env.gpu
-          ? ("已检测到 " + PVL.escapeHtml((env.gpu_devices || []).join("、") || "GPU"))
-          : '<span class="badge badge-neutral">未检测到</span>') +
-        "</span></li>" +
-        "</ul>" +
-        '<p class="field-hint">' + PVL.escapeHtml(env.reason || "") + "</p>";
-
-      if (!env.ready) {
-        html +=
-          '<div class="banner banner-warning">' +
-          "<strong>当前无法训练</strong>" +
-          "<p>原因：" + PVL.escapeHtml(env.reason || "训练环境不可用") + "</p>" +
-          (missing ? "<p>缺失组件：" + PVL.escapeHtml(missing) + "</p>" : "") +
-          '<p class="field-hint">安装命令（在仓库根目录执行）：</p>' +
-          '<div class="log-console" id="train-fix-command">' +
-          PVL.escapeHtml(env.fix_command || "") + "</div>" +
-          '<div class="banner-actions">' +
-          '<button class="btn btn-secondary btn-sm" type="button" id="train-copy-fix">复制命令</button>' +
-          "</div>" +
-          "</div>";
-      }
-
-      envBody.innerHTML = html;
-      const copyBtn = envBody.querySelector("#train-copy-fix");
-      if (copyBtn) {
-        copyBtn.addEventListener("click", function () {
-          copyText(env.fix_command || "", "安装命令已复制");
-        });
-      }
-
-      // 设备选项：只有真的检测到 GPU 才允许选 GPU
-      deviceSelect.innerHTML = '<option value="cpu" selected>CPU</option>';
-      if (env.gpu && (env.gpu_devices || []).length) {
-        const option = document.createElement("option");
-        option.value = "gpu";
-        option.textContent = "GPU（" + env.gpu_devices.join("、") + "）";
-        deviceSelect.appendChild(option);
-        deviceHint.textContent =
-          "已检测到 GPU。注意：TensorFlow 在原生 Windows 上默认不支持 GPU，选 GPU 时服务端会实测，无 GPU 则回落到 CPU 并说明。";
-      } else {
-        deviceHint.textContent =
-          "未检测到可用 GPU，因此只提供 CPU。TensorFlow 在原生 Windows 上默认不支持 GPU；" +
-          "没有 GPU 不代表不能训练，只是更慢。";
-      }
-    }
-
-    // ------------------------------------------------------------------
-    // 前置条件（数据集 / 划分）：读真实状态，缺哪步就写哪步
-    // ------------------------------------------------------------------
-
-    // 初始值必须带 classes 数组：renderPreconditions/renderActions 会在数据到达前被调用
-    let preconditions = { opened: false, splitExists: false, classes: [], datasetName: "" };
-
-    async function loadPreconditions() {
-      let current = null;
-      try {
-        current = await PVL.api("/api/datasets/current");
-      } catch (error) {
-        current = null;
-      }
-      let split = null;
-      try {
-        split = await PVL.api("/api/datasets/split");
-      } catch (error) {
-        split = null;
-      }
-      preconditions = {
-        opened: Boolean(current && current.opened),
-        datasetName: (current && current.name) || "",
-        classes: (current && current.classes) || [],
-        splitExists: Boolean(split && split.exists),
-        train: split && split.exists ? split.train : null,
-        val: split && split.exists ? split.val : null,
-      };
-    }
-
-    function renderPreconditions() {
-      const items = [];
-      if (!preconditions.opened) {
-        items.push({
-          done: false,
-          text: "还没有打开数据集——请先在数据集工作区创建或选择一个数据集。",
-        });
-      } else {
-        items.push({
-          done: true,
-          text: "已打开数据集 " + preconditions.datasetName +
-            "（" + preconditions.classes.length + " 个类别）。",
-        });
-        if (preconditions.classes.length < 2) {
-          items.push({
-            done: false,
-            text: "分类模型至少需要 2 个类别，当前只有 " + preconditions.classes.length + " 个。",
-          });
-        } else {
-          items.push({ done: true, text: "类别数 ≥ 2（当前 " + preconditions.classes.length + "）。" });
+      // ---- 渲染环境 ----
+      function renderEnvironment() {
+        if (envLoadError) {
+          envBadge.innerHTML = '<span class="badge badge-danger">检测失败</span>';
+          envBody.innerHTML = '<div class="banner banner-danger"><p>' + esc(envLoadError) + "</p></div>";
+          return;
         }
-      }
-      if (!preconditions.splitExists) {
-        items.push({
-          done: false,
-          text: "数据集还没有划分训练/验证集——请先执行“数据体检并划分”，训练需要一个独立的验证集。",
-        });
-      } else {
-        items.push({
-          done: true,
-          text: "已划分：训练集 " + preconditions.train + " 张 / 验证集 " + preconditions.val + " 张。",
-        });
-      }
-
-      preBody.innerHTML =
-        '<ol class="step-list">' +
-        items.map(function (item) {
-          return '<li class="step-item' + (item.done ? " is-done" : "") + '">' +
-            "<span>" + PVL.escapeHtml(item.text) + "</span></li>";
-        }).join("") +
-        "</ol>" +
-        '<p class="field-hint">前置条件不满足时，“开始训练”会保持禁用，并在这里说明缺哪一步。</p>';
-    }
-
-    // ------------------------------------------------------------------
-    // 进度与指标
-    // ------------------------------------------------------------------
-
-    function renderMetrics() {
-      const s = status;
-      if (!s) {
-        metricsEl.innerHTML =
-          '<div class="metric-tile"><span class="metric-label">状态</span>' +
-          '<span class="metric-value">读取中…</span></div>';
-        return;
-      }
-      const tiles = [
-        { label: "Loss", value: s.loss, unit: "" },
-        { label: "准确率（训练集）", value: s.accuracy, unit: "" },
-        { label: "验证损失", value: s.val_loss, unit: "" },
-        { label: "验证准确率", value: s.val_accuracy, unit: "" },
-        { label: "最佳验证准确率", value: s.best_val_accuracy, unit: "" },
-      ];
-      metricsEl.innerHTML = tiles.map(function (tile) {
-        return '<div class="metric-tile"><span class="metric-label">' +
-          PVL.escapeHtml(tile.label) + "</span>" +
-          PVL.metricValue(tile.value, tile.unit, "未采集") + "</div>";
-      }).join("");
-    }
-
-    function renderProgress() {
-      const s = status;
-      if (!s) {
-        stateBadgeEl.innerHTML = stateBadge("idle");
-        progressText.textContent = "正在读取训练状态…";
-        return;
-      }
-
-      stateBadgeEl.innerHTML = stateBadge(s.state);
-      const percent = Math.max(0, Math.min(100, Number(s.percent) || 0));
-      progressBar.style.width = percent + "%";
-      progressEl.setAttribute("aria-valuenow", String(percent));
-
-      const epochText = s.total_epochs
-        ? ("Epoch " + s.epoch + " / " + s.total_epochs)
-        : "Epoch —";
-      const stepText = s.total_steps
-        ? ("Step " + s.step + " / " + s.total_steps)
-        : "Step —";
-      progressText.textContent =
-        epochText + " · " + stepText + " · " + percent + "% · 已用 " +
-        PVL.formatTime(s.elapsed_seconds) +
-        (s.message ? " · " + s.message : "");
-
-      renderMetrics();
-    }
-
-    function appendLogs() {
-      const s = status;
-      const logs = (s && s.logs) || [];
-      if (!logs.length) {
-        if (renderedLogCount === 0) {
-          logEl.textContent = s && s.state === "error"
-            ? "训练失败，但没有收到日志输出。"
-            : "还没有开始训练。";
+        if (!env) {
+          envBadge.innerHTML = '<span class="badge badge-neutral">检测中…</span>';
+          return;
         }
-        return;
-      }
-      if (logs.length < renderedLogCount) {
-        // 重新开始了一次训练：日志被清空，重置渲染基准
-        logEl.textContent = "";
-        renderedLogCount = 0;
-        logPinnedToBottom = true;
-      }
-      const nearBottom =
-        logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 40;
-      if (renderedLogCount === 0) logEl.textContent = "";
-      for (let i = renderedLogCount; i < logs.length; i += 1) {
-        const line = document.createElement("div");
-        line.className = "log-line";
-        const text = String(logs[i] || "");
-        if (/失败|错误|Error|Traceback|异常/i.test(text)) {
-          line.classList.add("log-line--error");
-        } else if (/警告|Warning/i.test(text)) {
-          line.classList.add("log-line--warn");
-        }
-        line.textContent = text;
-        logEl.appendChild(line);
-      }
-      renderedLogCount = Math.min(logs.length, LOG_LIMIT);
-      // 自动滚底：只在用户本来就在底部时跟随，不抢夺滚动位置
-      if (logPinnedToBottom || nearBottom) {
-        logEl.scrollTop = logEl.scrollHeight;
-        logPinnedToBottom = true;
-      }
-    }
+        envBadge.innerHTML = env.ready
+          ? '<span class="badge badge-success">就绪</span>'
+          : '<span class="badge badge-warning">未安装依赖</span>';
 
-    logEl.addEventListener("scroll", function () {
-      const nearBottom = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 40;
-      logPinnedToBottom = nearBottom;
-    });
+        var html = '<div class="dev-param-list">' +
+          '<div class="dev-param-row"><span class="dev-param-row__k">计算位置</span><span class="dev-param-row__v">本地计算主机</span></div>' +
+          '<div class="dev-param-row"><span class="dev-param-row__k">TensorFlow</span><span class="dev-param-row__v">' +
+            (env.tensorflow ? esc(env.tensorflow_version || "已安装") : '<span style="color:var(--status-amber)">未安装</span>') + "</span></div>" +
+          '<div class="dev-param-row"><span class="dev-param-row__k">GPU 加速</span><span class="dev-param-row__v">' +
+            (env.gpu ? esc((env.gpu_devices || []).join(", ") || "可用") : "未检测到（使用 CPU）") + "</span></div>" +
+        "</div>";
 
-    // ------------------------------------------------------------------
-    // 导出
-    // ------------------------------------------------------------------
-
-    function renderExport() {
-      const s = status;
-      const state = (s && s.export_state) || "idle";
-      exportBadge.innerHTML = exportStateBadge(state);
-
-      const trainState = (s && s.state) || "idle";
-      const canExport = trainState === "done" && state !== "running";
-      exportBtn.disabled = !canExport;
-      exportBtn.textContent = state === "running" ? "导出中…" : "导出模型包";
-
-      // 导出不可用时，把真实原因写在导出卡片里（不只灰掉按钮）
-      let reason = "";
-      if (state === "running") {
-        reason = "正在后台导出，请稍候（页面可以切走，导出会继续）。";
-      } else if (trainState === "running" || trainState === "cancelling") {
-        reason = "训练尚未完成：导出需要一次成功完成的训练，避免导出没训练完的模型。";
-      } else if (trainState === "cancelled") {
-        reason = "训练已被取消，没有可导出的模型。";
-      } else if (trainState === "error") {
-        reason = "训练失败，没有可导出的模型。";
-      } else if (trainState === "idle") {
-        reason = "还没有成功完成的训练记录。";
-      }
-      if (reason) {
-        exportReasonEl.textContent = reason;
-      }
-
-      let html = "";
-      if (state === "error") {
-        html +=
-          '<div class="banner banner-danger"><strong>导出失败</strong>' +
-          "<p>" + PVL.escapeHtml((s && s.export_error) || "后端未返回具体原因") + "</p>" +
-          "<p>一致性校验不通过时系统会拒绝产出模型包。可尝试调整输入尺寸或重新训练后再次导出。</p>" +
-          "</div>";
-      } else if (state === "running") {
-        html +=
-          '<div class="banner banner-info"><strong>正在导出</strong>' +
-          "<p>正在转换 TFLite 并用固定样本做一致性校验，完成后这里会显示真实结果。</p></div>";
-      } else if (state === "done" && s.export_result) {
-        const result = s.export_result;
-        const consistency = result.consistency || {};
-        const passed = Boolean(consistency.passed);
-        html +=
-          '<div class="banner ' + (passed ? "banner-success" : "banner-danger") + '">' +
-          "<strong>" + (passed ? "一致性校验通过，已生成模型包" : "一致性校验未通过，已拒绝导出") + "</strong>" +
-          "<p>最大绝对误差 " + PVL.metricValue(consistency.max_abs_error, "", "未采集") +
-          "（允许 ≤ " + PVL.escapeHtml(String(consistency.tolerance ?? "0.05")) + "）</p>" +
-          "<p>Top-1 一致率 " + PVL.metricValue(consistency.top1_agreement, "", "未采集") +
-          "（要求 ≥ " + PVL.escapeHtml(String(consistency.min_top1_agreement ?? "0.98")) + "）</p>" +
-          "<p>校验样本数：" + PVL.metricValue(consistency.samples, "", "未采集") + "</p>" +
-          "</div>";
-
-        if (result.package_path) {
+        if (!env.ready) {
           html +=
-            '<ul class="kv-list">' +
-            "<li><span>模型包路径</span><span class=\"mono\">" +
-            PVL.escapeHtml(result.package_path) + "</span></li>" +
-            "<li><span>TFLite 路径</span><span class=\"mono\">" +
-            PVL.escapeHtml(result.tflite_path || "未记录") + "</span></li>" +
-            "</ul>";
-          exportCopyBtn.hidden = false;
-          exportCopyBtn.onclick = function () {
-            copyText(result.package_path, "模型包路径已复制");
-          };
+            '<div class="tr-cmd-box">' + esc(env.fix_command || "pip install -r requirements.txt -r requirements-train.txt") + "</div>" +
+            '<div class="actions" style="margin-top:6px">' +
+              '<button class="btn btn-secondary btn-xs" type="button" id="train-copy-fix">' + ico("copy", 12) + " 复制安装命令</button>" +
+            "</div>";
         } else {
+          html += '<p class="field-hint" style="margin-top:4px">' + esc(env.reason || "") + "</p>";
+        }
+
+        envBody.innerHTML = html;
+        var copyBtn = envBody.querySelector("#train-copy-fix");
+        if (copyBtn) {
+          copyBtn.addEventListener("click", function () {
+            copySafe(env.fix_command || "", "安装命令已复制");
+          });
+        }
+
+        deviceSelect.innerHTML = '<option value="cpu" selected>CPU</option>';
+        if (env.gpu && (env.gpu_devices || []).length) {
+          var opt = document.createElement("option");
+          opt.value = "gpu";
+          opt.textContent = "GPU（" + env.gpu_devices.join("、") + "）";
+          deviceSelect.appendChild(opt);
+          deviceHint.textContent = "检测到 GPU；服务端启动时将实测可用性，不可用则自动回落至 CPU。";
+        } else {
+          deviceHint.textContent = "未检测到可用 GPU（原生 Windows 上 TensorFlow 默认不支持 GPU），将严格使用 CPU 训练。";
+        }
+      }
+
+      // ---- 渲染前置条件 ----
+      async function loadPreconditions() {
+        var current = null;
+        try { current = await PVL.api("/api/datasets/current"); } catch (e) { current = null; }
+        var split = null;
+        try { split = await PVL.api("/api/datasets/split"); } catch (e) { split = null; }
+        preconditions = {
+          opened: Boolean(current && current.opened),
+          datasetName: (current && current.name) || "",
+          classes: (current && current.classes) || [],
+          splitExists: Boolean(split && split.exists),
+          train: split && split.exists ? split.train : null,
+          val: split && split.exists ? split.val : null,
+        };
+      }
+
+      function renderPreconditions() {
+        var rows = [
+          {
+            ok: preconditions.opened,
+            title: preconditions.opened ? ("当前数据集：" + preconditions.datasetName) : "尚未打开数据集",
+            desc: preconditions.opened
+              ? ("包含 " + preconditions.classes.length + " 个类别" + (preconditions.classes.length < 2 ? "（至少需要 2 类）" : ""))
+              : "前往数据集工作区创建或打开一个本机数据集。",
+          },
+          {
+            ok: preconditions.opened && preconditions.classes.length >= 2,
+            title: "分类类别数 ≥ 2",
+            desc: preconditions.opened ? ("当前 " + preconditions.classes.length + " 类") : "等待打开数据集",
+          },
+          {
+            ok: preconditions.splitExists,
+            title: preconditions.splitExists ? "训练 / 验证集已按批次划分" : "尚未执行按批次划分",
+            desc: preconditions.splitExists
+              ? ("训练 " + preconditions.train + " 张 / 验证 " + preconditions.val + " 张（split.json）")
+              : "在数据集工作区“体检与划分”生成 split.json。",
+          },
+        ];
+
+        preBody.innerHTML = '<div class="tr-check-list">' + rows.map(function (r) {
+          return '<div class="tr-check-row' + (r.ok ? " is-ok" : "") + '">' +
+            '<span class="status-dot' + (r.ok ? " status-dot--green" : " status-dot--amber") + '" style="margin-top:5px"></span>' +
+            '<div><strong>' + esc(r.title) + "</strong><span>" + esc(r.desc) + "</span></div>" +
+          "</div>";
+        }).join("") + "</div>";
+      }
+
+      // ---- SVG 真实训练曲线渲染（绝不画假曲线） ----
+      function renderCurveSvg(host, keyA, keyB, isAcc) {
+        var validA = historyPoints.filter(function (pt) { return pt[keyA] !== null && pt[keyA] !== undefined; });
+        var validB = historyPoints.filter(function (pt) { return pt[keyB] !== null && pt[keyB] !== undefined; });
+        if (!validA.length && !validB.length) {
+          host.innerHTML =
+            '<div class="tr-chart-empty">' +
+              "<strong>暂无真实采样点</strong>" +
+              "<span>后端 /api/train/status 仅提供运行期实时快照；启动训练后将随真实 Epoch 逐点绘制，本图绝不填充示例曲线。</span>" +
+            "</div>";
+          return;
+        }
+        var W = 320, H = 120, padL = 34, padR = 10, padT = 10, padB = 20;
+        var allVals = [];
+        validA.forEach(function (pt) { allVals.push(pt[keyA]); });
+        validB.forEach(function (pt) { allVals.push(pt[keyB]); });
+        var minY = isAcc ? 0 : Math.min(0, Math.min.apply(null, allVals));
+        var maxY = isAcc ? 1 : Math.max(1, Math.max.apply(null, allVals) * 1.1);
+        var maxEpoch = Math.max(1, historyPoints[historyPoints.length - 1].epoch || 1);
+        var xOf = function (ep) { return padL + ((ep - 1) / Math.max(1, maxEpoch - 1)) * (W - padL - padR); };
+        var yOf = function (v) { return padT + (1 - (v - minY) / Math.max(0.0001, maxY - minY)) * (H - padT - padB); };
+
+        var pathOf = function (pts, key) {
+          return pts.map(function (pt, idx) {
+            return (idx === 0 ? "M" : "L") + xOf(pt.epoch).toFixed(1) + " " + yOf(pt[key]).toFixed(1);
+          }).join(" ");
+        };
+
+        var gridLines = [0, 0.5, 1].map(function (t) {
+          var y = padT + t * (H - padT - padB);
+          var lbl = (maxY - t * (maxY - minY)).toFixed(2);
+          return '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="var(--border-subtle)" stroke-width="1"/>' +
+            '<text x="' + (padL - 4) + '" y="' + (y + 3).toFixed(1) + '" text-anchor="end" fill="var(--text-tertiary)" font-size="9" font-family="var(--font-mono)">' + lbl + "</text>";
+        }).join("");
+
+        host.innerHTML =
+          '<svg class="tr-chart-svg" viewBox="0 0 ' + W + " " + H + '" preserveAspectRatio="none">' +
+            gridLines +
+            (validA.length > 1 ? '<path d="' + pathOf(validA, keyA) + '" fill="none" stroke="var(--text-primary)" stroke-width="1.6"/>' : "") +
+            (validB.length > 1 ? '<path d="' + pathOf(validB, keyB) + '" fill="none" stroke="var(--accent)" stroke-width="1.6"/>' : "") +
+            validA.map(function (pt) { return '<circle cx="' + xOf(pt.epoch).toFixed(1) + '" cy="' + yOf(pt[keyA]).toFixed(1) + '" r="2.4" fill="var(--text-primary)"/>'; }).join("") +
+            validB.map(function (pt) { return '<circle cx="' + xOf(pt.epoch).toFixed(1) + '" cy="' + yOf(pt[keyB]).toFixed(1) + '" r="2.4" fill="var(--accent)"/>'; }).join("") +
+            '<text x="' + (W - padR) + '" y="' + (H - 4) + '" text-anchor="end" fill="var(--text-tertiary)" font-size="9" font-family="var(--font-mono)">Epoch ' + maxEpoch + "</text>" +
+          "</svg>";
+      }
+
+      function recordRealSample(s) {
+        if (!s) return;
+        var runKey = String(s.started_at || "") + "|" + String(s.output_dir || "");
+        if (runKey !== historyRunKey) {
+          historyRunKey = runKey;
+          historyPoints = [];
+        }
+        var hasMetric = (s.loss !== null && s.loss !== undefined) ||
+          (s.accuracy !== null && s.accuracy !== undefined) ||
+          (s.val_loss !== null && s.val_loss !== undefined) ||
+          (s.val_accuracy !== null && s.val_accuracy !== undefined);
+        if (!hasMetric || !s.epoch) return;
+
+        var existing = historyPoints.find(function (pt) { return pt.epoch === s.epoch; });
+        var next = {
+          epoch: s.epoch,
+          loss: s.loss,
+          val_loss: s.val_loss,
+          accuracy: s.accuracy,
+          val_accuracy: s.val_accuracy,
+        };
+        if (existing) Object.assign(existing, next);
+        else historyPoints.push(next);
+        historyPoints.sort(function (a, b) { return a.epoch - b.epoch; });
+      }
+
+      function renderMetricsAndCurves() {
+        var s = status || {};
+        var cells = [
+          { label: "训练 Loss", value: s.loss },
+          { label: "训练准确率", value: s.accuracy },
+          { label: "验证 Loss", value: s.val_loss },
+          { label: "验证准确率", value: s.val_accuracy },
+          { label: "最佳验证准确率", value: s.best_val_accuracy },
+        ];
+        metricsEl.innerHTML = cells.map(function (c) {
+          return '<div class="tr-metric-cell">' +
+            '<span class="tr-metric-cell__label">' + esc(c.label) + "</span>" +
+            '<span class="tr-metric-cell__val">' + PVL.metricValue(c.value, "", "未采集") + "</span>" +
+          "</div>";
+        }).join("");
+
+        curveCountEl.textContent = historyPoints.length + " 个实测 Epoch 点";
+        renderCurveSvg(lossChartHost, "loss", "val_loss", false);
+        renderCurveSvg(accChartHost, "accuracy", "val_accuracy", true);
+      }
+
+      function renderProgress() {
+        var s = status;
+        if (!s) {
+          stateBadgeEl.innerHTML = stateBadge("idle");
+          progressText.textContent = "正在读取训练状态…";
+          renderMetricsAndCurves();
+          return;
+        }
+        stateBadgeEl.innerHTML = stateBadge(s.state);
+        var percent = Math.max(0, Math.min(100, Number(s.percent) || 0));
+        progressBar.style.width = percent + "%";
+        progressEl.setAttribute("aria-valuenow", String(percent));
+        var epochText = s.total_epochs ? ("Epoch " + s.epoch + "/" + s.total_epochs) : "Epoch —";
+        var stepText = s.total_steps ? ("Step " + s.step + "/" + s.total_steps) : "Step —";
+        progressText.textContent = epochText + " · " + stepText + " · " + percent + "% · 已用 " +
+          PVL.formatTime(s.elapsed_seconds) + (s.message ? (" · " + s.message) : "");
+
+        recordRealSample(s);
+        renderMetricsAndCurves();
+      }
+
+      function appendLogs() {
+        var s = status;
+        var logs = (s && s.logs) || [];
+        if (!logs.length) {
+          if (renderedLogCount === 0) {
+            logEl.textContent = s && s.state === "error"
+              ? "训练失败，但未收到日志输出。"
+              : "还没有开始训练。训练将在本地计算主机后台线程运行，切页不中断。";
+          }
+          return;
+        }
+        if (logs.length < renderedLogCount) {
+          logEl.textContent = "";
+          renderedLogCount = 0;
+          logPinnedToBottom = true;
+        }
+        var nearBottom = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 40;
+        if (renderedLogCount === 0) logEl.textContent = "";
+        for (var i = renderedLogCount; i < logs.length; i += 1) {
+          var line = document.createElement("div");
+          line.className = "log-line";
+          var text = String(logs[i] || "");
+          if (/失败|错误|Error|Traceback|异常/i.test(text)) line.classList.add("log-line--error");
+          else if (/警告|Warning/i.test(text)) line.classList.add("log-line--warn");
+          line.textContent = text;
+          logEl.appendChild(line);
+        }
+        renderedLogCount = Math.min(logs.length, LOG_LIMIT);
+        if (logPinnedToBottom || nearBottom) {
+          logEl.scrollTop = logEl.scrollHeight;
+          logPinnedToBottom = true;
+        }
+      }
+
+      function renderExport() {
+        var s = status;
+        var expState = (s && s.export_state) || "idle";
+        var trainState = (s && s.state) || "idle";
+        exportBadge.innerHTML = exportStateBadge(expState);
+
+        var canExport = trainState === "done" && expState !== "running";
+        exportBtn.disabled = !canExport;
+        exportBtn.innerHTML = expState === "running" ? "导出中…" : (ico("download", 12) + " 导出模型包");
+
+        var reason = "";
+        if (expState === "running") reason = "正在后台转换 TFLite float16 并执行一致性校验…";
+        else if (trainState === "running" || trainState === "cancelling") reason = "训练尚未完成，完成后才能导出模型包。";
+        else if (trainState === "cancelled") reason = "本次训练已取消，没有可导出的最终模型。";
+        else if (trainState === "error") reason = "本次训练失败，没有可导出的模型。";
+        else if (trainState === "idle") reason = "尚未完成有效训练：导出需要一次成功完成的训练记录。";
+        exportReasonEl.textContent = reason;
+
+        var html = "";
+        if (expState === "error") {
+          html = '<div class="banner banner-danger"><strong>导出或一致性校验失败</strong><p>' +
+            esc((s && s.export_error) || "后端未返回具体原因") + "</p></div>";
+          exportCopyBtn.hidden = true;
+        } else if (expState === "running") {
+          html = '<div class="banner banner-info"><strong>正在导出 TFLite float16</strong><p>正在用固定验证样本核对 Keras 与 TFLite 输出一致性。</p></div>';
+          exportCopyBtn.hidden = true;
+        } else if (expState === "done" && s.export_result) {
+          var res = s.export_result;
+          var c = res.consistency || {};
+          var passed = Boolean(c.passed);
+          html =
+            '<div class="banner ' + (passed ? "banner-success" : "banner-danger") + '">' +
+              "<strong>" + (passed ? "一致性校验通过，模型包已生成" : "一致性校验未通过，已拒绝导出") + "</strong>" +
+              "<p>最大绝对误差 " + PVL.metricValue(c.max_abs_error, "", "未采集") + "（要求 ≤ " + esc(String(c.tolerance != null ? c.tolerance : "0.05")) + "）· " +
+              "Top-1 一致率 " + PVL.metricValue(c.top1_agreement, "", "未采集") + "（要求 ≥ " + esc(String(c.min_top1_agreement != null ? c.min_top1_agreement : "0.98")) + "）· " +
+              "校验样本 " + PVL.metricValue(c.samples, "", "未采集") + "</p>" +
+            "</div>";
+          if (res.package_path) {
+            html +=
+              '<div class="dev-param-list" style="margin-top:8px">' +
+                '<div class="dev-param-row"><span class="dev-param-row__k">模型包路径</span><span class="dev-param-row__v" style="word-break:break-all;white-space:normal">' + esc(res.package_path) + "</span></div>" +
+                '<div class="dev-param-row"><span class="dev-param-row__k">TFLite 路径</span><span class="dev-param-row__v" style="word-break:break-all;white-space:normal">' + esc(res.tflite_path || "未记录") + "</span></div>" +
+              "</div>" +
+              '<div class="actions" style="margin-top:8px"><a class="btn btn-secondary btn-xs" href="#/deploy">前往端侧部署页导入手机 →</a></div>';
+            exportCopyBtn.hidden = false;
+            exportCopyBtn.onclick = function () { copySafe(res.package_path, "模型包路径已复制"); };
+          } else {
+            exportCopyBtn.hidden = true;
+          }
+        } else {
+          html = '<p class="field-hint">训练成功完成后，系统将把 Keras 权重转为 TFLite（float16）并用固定样本校验误差（max_abs_error ≤ 0.05 且 Top-1 ≥ 98%）；不达标时拒绝产出模型包。</p>';
           exportCopyBtn.hidden = true;
         }
+        exportBody.innerHTML = html;
+      }
 
-        if ((result.warnings || []).length) {
-          html +=
-            '<div class="banner banner-warning"><strong>导出警告</strong><ul>' +
-            result.warnings.map(function (w) {
-              return "<li>" + PVL.escapeHtml(w) + "</li>";
-            }).join("") +
-            "</ul></div>";
+      function renderActions() {
+        var s = status;
+        var trainState = (s && s.state) || "idle";
+        var running = trainState === "running" || trainState === "cancelling";
+        var busy = running || (s && s.export_state === "running");
+        var envReady = Boolean(env && env.ready);
+        var preReady = preconditions.opened && preconditions.splitExists && preconditions.classes.length >= 2;
+
+        startBtn.disabled = busy || !envReady || !preReady;
+        cancelBtn.hidden = !running;
+
+        var reason = "";
+        if (!envReady) reason = "训练环境不可用：请先在本地计算主机安装 TensorFlow（见上方命令）。";
+        else if (!preconditions.opened) reason = "未打开数据集：请先在数据集工作区创建或打开数据集。";
+        else if (preconditions.classes.length < 2) reason = "分类模型至少需要 2 个类别。";
+        else if (!preconditions.splitExists) reason = "数据集尚未按批次划分：请先在数据集页生成 split.json。";
+        else if (trainState === "running") reason = "本地主机正在训练中，可随时安全取消。";
+        else if (trainState === "cancelling") reason = "正在执行协作式取消，请等待当前步骤结束…";
+        else if (s && s.export_state === "running") reason = "正在导出模型包，完成后可启动新训练。";
+        else reason = "前置条件已就绪：点击顶栏“开始训练”在本地计算主机启动任务。";
+        startReason.textContent = reason;
+      }
+
+      async function loadEnvironment() {
+        try {
+          env = await PVL.api("/api/train/environment");
+          envLoadError = "";
+        } catch (error) {
+          env = null;
+          envLoadError = PVL.describeError(error).message;
         }
-
-        html +=
-          '<p class="field-hint">' +
-          "下一步：把这个 .pvlmodel.zip 传到手机，在 App 里导入。" +
-          '<a href="#/deploy">查看手机部署步骤</a>。' +
-          "</p>";
-      } else if (state === "idle") {
-        html +=
-          '<p class="field-hint">' +
-          "训练成功完成后才能导出。导出会把 Keras 模型转成 TFLite（float16），" +
-          "并用固定样本比对导出前后的输出：最大绝对误差 ≤ 0.05 且 Top-1 一致率 ≥ 98% 才放行，" +
-          "否则拒绝产出模型包。" +
-          "</p>";
+        if (!disposed) {
+          renderEnvironment();
+          renderActions();
+        }
       }
 
-      // 导出可用时清掉原因文字，避免上次的"训练中"残留
-      if (!reason) exportReasonEl.textContent = "";
-
-      exportBody.innerHTML = html;
-    }
-
-    // ------------------------------------------------------------------
-    // 按钮状态
-    // ------------------------------------------------------------------
-
-    function renderActions() {
-      const s = status;
-      const trainState = (s && s.state) || "idle";
-      const running = trainState === "running" || trainState === "cancelling";
-      const busy = trainState === "running" || trainState === "cancelling" ||
-        (s && s.export_state === "running");
-
-      const envReady = Boolean(env && env.ready);
-      const preReady = preconditions.opened && preconditions.splitExists &&
-        preconditions.classes.length >= 2;
-
-      startBtn.disabled = busy || !envReady || !preReady;
-      cancelBtn.hidden = !running;
-
-      let reason = "";
-      if (!envReady) {
-        reason = "训练环境不可用：请先按上方安装命令安装训练依赖。";
-      } else if (!preconditions.opened) {
-        reason = "还没有打开数据集：请先在数据集工作区创建或选择数据集。";
-      } else if (!preconditions.splitExists) {
-        reason = "数据集尚未划分训练/验证集：请先执行“数据体检并划分”。";
-      } else if (preconditions.classes.length < 2) {
-        reason = "至少需要 2 个类别才能训练分类模型。";
-      } else if (trainState === "running") {
-        reason = "训练中…可以取消后重新配置参数。";
-      } else if (trainState === "cancelling") {
-        reason = "正在取消，请等待当前安全停止完成。";
-      } else if (s && s.export_state === "running") {
-        reason = "正在导出模型包，导出完成后才能再次开始训练。";
-      }
-      startReason.textContent = reason;
-    }
-
-    // ------------------------------------------------------------------
-    // 数据加载
-    // ------------------------------------------------------------------
-
-    async function loadEnvironment() {
-      try {
-        env = await PVL.api("/api/train/environment");
-        envLoadError = "";
-      } catch (error) {
-        env = null;
-        const info = PVL.describeError(error);
-        envLoadError = info.message;
-      }
-      renderEnvironment();
-    }
-
-    async function refreshStatus() {
-      if (disposed) return;
-      try {
-        status = await PVL.api("/api/train/status");
-      } catch (error) {
+      async function refreshStatus() {
+        if (disposed || pollInFlight) return;
+        pollInFlight = true;
+        try {
+          status = await PVL.api("/api/train/status");
+        } catch (error) {
+          if (!disposed) progressText.textContent = "无法读取训练状态：" + PVL.describeError(error).message;
+          return;
+        } finally {
+          pollInFlight = false;
+        }
         if (disposed) return;
-        const info = PVL.describeError(error);
-        progressText.textContent = "无法读取训练状态：" + info.message;
-        return;
-      }
-      if (disposed) return;
-      renderProgress();
-      appendLogs();
-      renderExport();
-      renderActions();
-    }
-
-    // ------------------------------------------------------------------
-    // 事件
-    // ------------------------------------------------------------------
-
-    advancedToggle.addEventListener("click", function () {
-      const expanded = advancedToggle.getAttribute("aria-expanded") === "true";
-      advancedToggle.setAttribute("aria-expanded", expanded ? "false" : "true");
-      advancedPanel.hidden = expanded;
-      advancedToggle.textContent = expanded ? "高级设置 ▾" : "高级设置 ▴";
-    });
-
-    startBtn.addEventListener("click", async function () {
-      const epochs = parseInt(paramsCard.querySelector("#train-epochs").value, 10);
-      const batch = parseInt(paramsCard.querySelector("#train-batch").value, 10);
-      const inputSize = parseInt(paramsCard.querySelector("#train-input").value, 10);
-      const lr = parseFloat(paramsCard.querySelector("#train-lr").value);
-      const fineTune = parseInt(paramsCard.querySelector("#train-finetune").value, 10);
-      const seed = parseInt(paramsCard.querySelector("#train-seed").value, 10);
-      const device = deviceSelect.value;
-
-      if (!(epochs >= 1 && epochs <= 50)) {
-        PVL.toast("Epochs 需要在 1–50 之间", "warning");
-        return;
-      }
-      if (!(batch >= 4 && batch <= 64)) {
-        PVL.toast("Batch 需要在 4–64 之间", "warning");
-        return;
-      }
-      if (INPUT_SIZES.indexOf(inputSize) === -1) {
-        PVL.toast("输入尺寸只能是 160 / 192 / 224", "warning");
-        return;
-      }
-      if (!(lr > 0 && lr < 1)) {
-        PVL.toast("学习率需要在 0 到 1 之间", "warning");
-        return;
+        renderProgress();
+        appendLogs();
+        renderExport();
+        renderActions();
       }
 
-      setBusy(startBtn, true, "启动中…", "开始训练");
-      try {
-        status = await PVL.api("/api/train/start", {
-          method: "POST",
-          body: {
-            epochs: epochs,
-            batch_size: batch,
-            input_size: inputSize,
-            learning_rate: lr,
-            fine_tune_last_n: fineTune,
-            seed: seed,
-            device: device,
-          },
-        });
-        logEl.textContent = "";
-        renderedLogCount = 0;
+      // ---- 事件绑定 ----
+      logEl.addEventListener("scroll", function () {
+        logPinnedToBottom = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 40;
+      });
+      logBottomBtn.addEventListener("click", function () {
         logPinnedToBottom = true;
-        PVL.toast("训练已启动，正在后台运行", "success");
-        await refreshStatus();
-      } catch (error) {
-        const info = PVL.describeError(error);
-        PVL.toast("无法开始训练：" + info.message, "danger");
-        progressText.textContent = "无法开始训练：" + info.message +
-          (info.hint ? "（" + info.hint + "）" : "");
-        await refreshStatus();
-      } finally {
-        setBusy(startBtn, false, "", "开始训练");
-      }
-    });
+        logEl.scrollTop = logEl.scrollHeight;
+      });
 
-    cancelBtn.addEventListener("click", async function () {
-      const ok = window.confirm(
-        "确定取消这次训练吗？\n" +
-        "取消会在当前这一步安全停止，已产生的中间产物会保留，但不会得到最终模型。"
-      );
-      if (!ok) return;
-      setBusy(cancelBtn, true, "取消中…", "取消训练");
-      try {
-        status = await PVL.api("/api/train/cancel", { method: "POST" });
-        PVL.toast("已请求取消，正在安全停止", "info");
-        await refreshStatus();
-      } catch (error) {
-        const info = PVL.describeError(error);
-        PVL.toast("取消失败：" + info.message, "danger");
-      } finally {
-        setBusy(cancelBtn, false, "", "取消训练");
-      }
-    });
+      recheckBtn.addEventListener("click", async function () {
+        recheckBtn.disabled = true;
+        try {
+          await PVL.api("/api/train/environment/recheck", { method: "POST", body: {} }).catch(function () {});
+          await loadPreconditions();
+          await loadEnvironment();
+          renderPreconditions();
+          renderActions();
+          PVL.toast("已刷新环境与数据前置状态", "info");
+        } finally {
+          if (!disposed) recheckBtn.disabled = false;
+        }
+      });
 
-    exportBtn.addEventListener("click", async function () {
-      setBusy(exportBtn, true, "导出中…", "导出模型包");
-      try {
-        status = await PVL.api("/api/train/export", { method: "POST" });
-        PVL.toast("导出已开始，正在后台转换与校验", "info");
-        await refreshStatus();
-      } catch (error) {
-        const info = PVL.describeError(error);
-        PVL.toast("无法导出：" + info.message, "danger");
-        await refreshStatus();
-      } finally {
-        setBusy(exportBtn, false, "", "导出模型包");
-      }
-    });
+      startBtn.addEventListener("click", async function () {
+        var epochs = parseInt(root.querySelector("#train-epochs").value, 10);
+        var batch = parseInt(root.querySelector("#train-batch").value, 10);
+        var inputSize = parseInt(root.querySelector("#train-input").value, 10);
+        var lr = parseFloat(root.querySelector("#train-lr").value);
+        var fineTune = parseInt(root.querySelector("#train-finetune").value, 10);
+        var seed = parseInt(root.querySelector("#train-seed").value, 10);
+        var device = deviceSelect.value;
 
-    // ------------------------------------------------------------------
-    // 启动
-    // ------------------------------------------------------------------
+        if (!(epochs >= 1 && epochs <= 50)) { PVL.toast("Epochs 需要在 1–50 之间", "warning"); return; }
+        if (!(batch >= 4 && batch <= 64)) { PVL.toast("Batch 需要在 4–64 之间", "warning"); return; }
+        if (INPUT_SIZES.indexOf(inputSize) === -1) { PVL.toast("输入尺寸只能是 160 / 192 / 224", "warning"); return; }
+        if (!(lr > 0 && lr < 1)) { PVL.toast("学习率需要在 0 到 1 之间", "warning"); return; }
 
-    renderEnvironment();
-    renderPreconditions();
-    renderProgress();
-    renderExport();
-    renderActions();
+        setBusy(startBtn, true, "启动中…", ico("play", 12) + " 开始训练");
+        try {
+          status = await PVL.api("/api/train/start", {
+            method: "POST",
+            body: {
+              epochs: epochs,
+              batch_size: batch,
+              input_size: inputSize,
+              learning_rate: lr,
+              fine_tune_last_n: fineTune,
+              seed: seed,
+              device: device,
+            },
+          });
+          logEl.textContent = "";
+          renderedLogCount = 0;
+          historyPoints = [];
+          logPinnedToBottom = true;
+          PVL.toast("训练已启动（本地计算主机后台运行）", "success");
+          await refreshStatus();
+        } catch (error) {
+          var info = PVL.describeError(error);
+          PVL.toast("无法开始训练：" + info.message, "danger");
+          progressText.textContent = "无法开始训练：" + info.message;
+          await refreshStatus();
+        } finally {
+          if (!disposed) {
+            setBusy(startBtn, false, "", ico("play", 12) + " 开始训练");
+            renderActions();
+          }
+        }
+      });
 
-    await loadEnvironment();
-    await loadPreconditions();
-    renderPreconditions();
-    renderActions();
-    await refreshStatus();
+      cancelBtn.addEventListener("click", async function () {
+        var ok = window.confirm("确定取消本次训练？\n取消会在当前步骤安全停止，不会产出最终模型。");
+        if (!ok) return;
+        setBusy(cancelBtn, true, "取消中…", ico("stopSquare", 12) + " 取消训练");
+        try {
+          status = await PVL.api("/api/train/cancel", { method: "POST" });
+          PVL.toast("已发送协作式取消请求", "info");
+          await refreshStatus();
+        } catch (error) {
+          PVL.toast("取消失败：" + PVL.describeError(error).message, "danger");
+        } finally {
+          if (!disposed) {
+            setBusy(cancelBtn, false, "", ico("stopSquare", 12) + " 取消训练");
+            renderActions();
+          }
+        }
+      });
 
-    timer = setInterval(function () {
+      exportBtn.addEventListener("click", async function () {
+        setBusy(exportBtn, true, "导出中…", ico("download", 12) + " 导出模型包");
+        try {
+          status = await PVL.api("/api/train/export", { method: "POST" });
+          PVL.toast("模型导出已启动，正在执行一致性校验", "info");
+          await refreshStatus();
+        } catch (error) {
+          PVL.toast("无法导出：" + PVL.describeError(error).message, "danger");
+          await refreshStatus();
+        } finally {
+          if (!disposed) {
+            setBusy(exportBtn, false, "", ico("download", 12) + " 导出模型包");
+            renderExport();
+          }
+        }
+      });
+
+      // ---- 渐进式非阻塞启动（快接口先出，TensorFlow 慢探测不卡页面） ----
+      renderMetricsAndCurves();
+      renderExport();
+      loadPreconditions().then(function () {
+        if (!disposed) {
+          renderPreconditions();
+          renderActions();
+        }
+      });
       refreshStatus();
-    }, POLL_MS);
+      loadEnvironment();
 
-    // 清理函数：离开页面时停掉轮询，并阻止进行中的回调再写 DOM
-    return function cleanup() {
-      disposed = true;
-      if (timer) {
-        clearInterval(timer);
-        timer = null;
-      }
-    };
-  },
-};
+      timer = setInterval(refreshStatus, POLL_MS);
+
+      return function cleanup() {
+        disposed = true;
+        if (timer) { clearInterval(timer); timer = null; }
+      };
+    },
+  };
+})();
