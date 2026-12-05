@@ -83,21 +83,33 @@ python -m unittest discover -s ../web/tests -t ../web/tests
 
 详细说明见 `docs/web-platform.zh-CN.md`。
 
-## Windows 便携版（无需安装 Python）
+## Windows 与 macOS 便携版
+
+### Windows x64（免 Python 独立便携包）
 
 ```powershell
 .\web\scripts\build_windows.ps1
 ```
 
-产物：`artifacts\web\PhoneVisionLabWeb-<version>-win-x64.zip`，解压后双击
-`PhoneVisionLabWeb.exe` 即自动启动本地服务并打开浏览器；关闭「服务正在运行」
-窗口即停止服务。
+产物：`artifacts\web\Continuum-<version>-win-x64.zip`（附 `.sha256` 与 `.build-info.json`）。解压后得到顶层 `Continuum/` 目录，双击 `Continuum.exe` 即自动启动本地服务、打开浏览器并显示 Continuum 桌面控制窗（支持中/英文打开、复制地址、一键打开数据与日志目录、安全停止服务）。
+
+### macOS（通用便携应用束 + 原生独立打包）
+
+- **跨平台通用便携应用束（可在 Windows / macOS / Linux 任意机器构建）**：
+
+```bash
+python web/scripts/build_macos_portable.py
+```
+
+产物：`artifacts/macos/Continuum-<version>-macos-universal-portable.tar.gz` 与 `.zip`（附 `.sha256` 与 `.build-info.json`），内含标准 `Continuum.app`（`Info.plist` + `AppIcon.icns` + POSIX 0755 启动脚本）与 `Start Continuum.command`。兼容 Apple Silicon 与 Intel Mac；首次启动自动初始化独立虚拟环境，之后双击即开。
+
+- **macOS 原生零 Python 独立 `.app`（需在 macOS 本机或 GitHub Actions `continuum-portable.yml` 执行）**：
+
+```bash
+./web/scripts/build_macos.sh
+```
 
 **便携版刻意不做的事**：
 
-- 不提供 `--host 0.0.0.0`——学生双击运行时不应无意把无认证接口暴露到公共 Wi-Fi；
-- 不内置 TensorFlow（约 500 MB）——需要训练的用户按「模型训练」页提示安装后，
-  用源码模式 `python -m web.server` 启动即可。
-
-实测体积：目录 175 MB / ZIP 70 MB，比桌面端（268 MB）小 34.7%，
-因为网页后端只需要 `opencv + numpy + requests`，不打包 Qt。
+- 不提供 `--host 0.0.0.0`——便携启动器强制仅监听 `127.0.0.1` / `localhost`，避免在公共 Wi-Fi 下暴露无认证本地接口；
+- 不内置 PySide6 / TensorFlow（约 500 MB）——保持便携包轻巧（Windows ZIP 约 73 MB）；需要本机训练时按「模型训练」页指引安装训练依赖并以源码模式启动。

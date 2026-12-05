@@ -1,0 +1,88 @@
+# Continuum (PhoneVision Lab Web) — Windows x64 & macOS 便携包手动构建工作流
+#
+# 用途：手动触发（workflow_dispatch）时在 GitHub-hosted runner 上同时构建：
+#   1. Windows x64 免 Python 独立便携包（Continuum-<version>-win-x64.zip）
+#   2. macOS Apple Silicon (arm64) 免 Python 原生 .app 便携包（Continuum-<version>-macos-arm64.zip）
+#   3. macOS 通用便携引导包（Continuum-<version>-macos-universal-portable.tar.gz / .zip）
+#
+# 安全约定（与 pc-client/tests/test_ci_workflows.py 保持完全一致）：
+#   - 顶层 permissions: contents: read（最小权限）。
+#   - 仅 workflow_dispatch 手动触发，不使用 secret、不创建 GitHub Release。
+#   - 所有外部 Action 固定 40 位 commit SHA，并附 # vX.Y.Z 注释。
+#   - 工作流内不含本机绝对路径或用户名。
+name: Continuum portable packages
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: continuum-portable
+  cancel-in-progress: false
+
+jobs:
+  windows-x64:
+    name: Build Continuum Windows x64 portable
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Build Windows x64 portable ZIP (tests + PyInstaller + EXE smoke + SHA-256)
+        run: powershell -ExecutionPolicy Bypass -File web/scripts/build_windows.ps1
+
+      - name: Upload Windows x64 portable artifact
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Continuum-win-x64-portable
+          path: |
+            artifacts/web/Continuum-*-win-x64.zip
+            artifacts/web/Continuum-*-win-x64.zip.sha256
+            artifacts/web/Continuum-*-win-x64.build-info.json
+          if-no-files-found: error
+          retention-days: 14
+
+  macos-arm64:
+    name: Build Continuum macOS arm64 native .app
+    runs-on: macos-14
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+
+      - name: Build native macOS arm64 .app (tests + PyInstaller + smoke + SHA-256)
+        run: |
+          chmod +x web/scripts/build_macos.sh
+          ./web/scripts/build_macos.sh
+
+      - name: Build universal macOS bootstrap archive
+        run: python3 web/scripts/build_macos_portable.py
+
+      - name: Upload macOS portable artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Continuum-macos-portable
+          path: |
+            artifacts/macos/Continuum-*.zip
+            artifacts/macos/Continuum-*.tar.gz
+            artifacts/macos/Continuum-*.sha256
+            artifacts/macos/Continuum-*.build-info.json
+          if-no-files-found: error
+          retention-days: 14

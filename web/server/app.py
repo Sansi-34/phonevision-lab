@@ -344,13 +344,16 @@ def _build_routes() -> list:
     def health(ctx):
         version = "0.1.0-alpha.1"
         try:
-            pc_client_dir = os.path.join(
-                os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
-                "pc-client",
-            )
-            if pc_client_dir not in sys.path:
-                sys.path.insert(0, pc_client_dir)
-            from qt_client.version import VERSION_STR  # noqa: PLC0415
+            try:
+                from qt_client.version import VERSION_STR  # noqa: PLC0415
+            except ImportError:
+                pc_client_dir = os.path.join(
+                    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                    "pc-client",
+                )
+                if pc_client_dir not in sys.path:
+                    sys.path.insert(0, pc_client_dir)
+                from qt_client.version import VERSION_STR  # noqa: PLC0415
             if VERSION_STR:
                 version = str(VERSION_STR)
         except Exception:  # noqa: BLE001 - 版本读取失败回退已知默认值
@@ -472,7 +475,13 @@ class ApiHandler(BaseHTTPRequestHandler):
         msg = fmt % args
         if "/api/vision/frame" in msg and (" 200 " in msg or " 204 " in msg):
             return
-        sys.stderr.write("[web] %s\n" % msg)
+        stream = sys.stderr
+        if stream is None:
+            return
+        try:
+            stream.write("[web] %s\n" % msg)
+        except OSError:
+            pass
 
     # ------------------------------------------------------------------
     # 入口防护：Host / Origin / Sec-Fetch-Site
@@ -712,8 +721,7 @@ class ApiHandler(BaseHTTPRequestHandler):
         self._serve_static(path)
 
     def _serve_static(self, path: str):
-        web_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        static_root = os.path.normpath(os.path.join(web_root, "static"))
+        static_root = resolve_static_dir()
         if path in ("/", "/index.html"):
             target = os.path.join(static_root, "index.html")
         else:
@@ -744,6 +752,19 @@ class ApiHandler(BaseHTTPRequestHandler):
         send_bytes(self, body, content_type, cache_seconds=0)
 
 
+def resolve_static_dir() -> str:
+    """定位前端静态资源目录（兼容源码运行、PyInstaller 冻结包与自定义覆盖）。"""
+    override = os.environ.get("PVL_STATIC_DIR", "").strip()
+    if override and os.path.isdir(override):
+        return os.path.normpath(os.path.abspath(override))
+    if getattr(sys, "frozen", False) and hasattr(sys, "_MEIPASS"):
+        candidate = os.path.normpath(os.path.join(sys._MEIPASS, "static"))
+        if os.path.isdir(candidate):
+            return candidate
+    web_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    return os.path.normpath(os.path.join(web_root, "static"))
+
+
 def _is_within(root: str, target: str) -> bool:
     """target 是否位于 root 之下（大小写不敏感；拒绝跨盘/非法路径）。"""
     try:
@@ -770,6 +791,10 @@ def _guess_content_type(path: str) -> str:
         return "image/png"
     if lower.endswith(".jpg") or lower.endswith(".jpeg"):
         return "image/jpeg"
+    if lower.endswith(".webp"):
+        return "image/webp"
+    if lower.endswith(".ico"):
+        return "image/x-icon"
     if lower.endswith(".woff2"):
         return "font/woff2"
     return "application/octet-stream"

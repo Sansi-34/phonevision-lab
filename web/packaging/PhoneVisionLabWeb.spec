@@ -64,11 +64,10 @@ if not os.path.isfile(_icon):
     _icon = None
 
 # --- 排除清单 ------------------------------------------------------------
-# 网页后端不碰 PySide6 / tkinter / 训练框架（TensorFlow 按需在用户环境安装，
-# 不打进包：它约 500 MB，且多数用户只做学习与预览）。
+# 网页后端不碰 PySide6 / 训练框架（保留标准库 tkinter 供 launcher 控制窗使用）。
 _excludes = [
     "PySide6",
-    "tkinter",
+    "shiboken6",
     "tests",
     "captures",
     "artifacts",
@@ -137,7 +136,7 @@ a = Analysis(
     binaries=[],
     datas=_datas,
     hiddenimports=[
-        # cv2 由官方 hook 收集；web.server 是普通包，按 pathex 解析。
+        # cv2 由官方 hook 收集；web.server 与 pc-client 延迟导入模块显式声明。
         "server",
         "server.app",
         "server.device",
@@ -146,6 +145,22 @@ a = Analysis(
         "server.hardware",
         "server.performance",
         "server.util",
+        "connection",
+        "mjpeg_reader",
+        "vision_modes",
+        "pvl_paths",
+        "pvl_dataset",
+        "pvl_split",
+        "pvl_train",
+        "pvl_export",
+        "pvl_preprocess",
+        "pvl_eval",
+        "pvl_hardware",
+        "pvl_perf",
+        "qt_client",
+        "qt_client.version",
+        "tkinter",
+        "tkinter.messagebox",
     ],
     hookspath=[],
     hooksconfig={},

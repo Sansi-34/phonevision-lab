@@ -30,6 +30,7 @@ Thumbs.db
 .venv/
 .venv-build/
 .venv-train/
+.venv-web-build/
 venv/
 env/
 .pytest_cache/
