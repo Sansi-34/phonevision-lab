@@ -26,6 +26,7 @@ import urllib.request
 import webbrowser
 
 APP_DISPLAY_NAME = "Continuum"
+APP_USER_MODEL_ID = "Continuum.PhoneVisionLab.Desktop"
 APP_SUBTITLE = "PhoneVision Lab · Local Vision AI Studio"
 DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8088
@@ -316,6 +317,126 @@ class DesktopBridgeApi:
             return False
 
 
+def _set_windows_app_id() -> None:
+    """为 Windows 任务栏注册独立 AppUserModelID，确保图标独立显示不混淆。"""
+    if os.name != "nt":
+        return
+    try:
+        import ctypes  # noqa: PLC0415
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            APP_USER_MODEL_ID)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _apply_windows_window_polish(win, ico_file: str) -> dict:
+    """在 Windows 上按当前显示器真实 DPI 精准下发任务栏大图标、标题栏小图标与深色标题栏。
+
+    说明：.NET WinForms 的 Icon(path) 默认只读取单帧 32x32，在高 DPI（125%/150%/200%）
+    任务栏上会被二次缩放导致发虚。这里直接调用 Win32 LoadImageW + WM_SETICON 按精确
+    像素尺寸点对点加载，杜绝虚化。
+    """
+    info = {"applied": False}
+    if os.name != "nt":
+        return info
+    try:
+        import ctypes  # noqa: PLC0415
+        from ctypes import wintypes  # noqa: PLC0415
+
+        user32 = ctypes.windll.user32
+        hwnd = 0
+        # webview.start 的回调可能在 WinForms 窗口句柄刚创建前几百毫秒进入，短轮询等待 HWND 就绪
+        deadline = time.monotonic() + 5.0
+        while not hwnd and time.monotonic() < deadline:
+            native = getattr(win, "native", None)
+            if native is not None:
+                handle_obj = getattr(native, "Handle", None)
+                if handle_obj is not None:
+                    try:
+                        hwnd = int(handle_obj.ToInt64())
+                    except Exception:  # noqa: BLE001
+                        try:
+                            hwnd = int(handle_obj)
+                        except Exception:  # noqa: BLE001
+                            hwnd = 0
+            if not hwnd:
+                hwnd = int(user32.FindWindowW(None, APP_DISPLAY_NAME) or 0)
+            if not hwnd:
+                time.sleep(0.08)
+        if not hwnd:
+            return info
+
+        # 1. 开启 Windows 10/11 原生深色标题栏，与 Continuum 极简深色质感融为一体
+        try:
+            dwmapi = ctypes.windll.dwmapi
+            val = ctypes.c_int(1)
+            for attr in (20, 19):  # DWMWA_USE_IMMERSIVE_DARK_MODE (Win11 / Win10 1903+)
+                res = dwmapi.DwmSetWindowAttribute(
+                    wintypes.HWND(hwnd),
+                    ctypes.c_uint(attr),
+                    ctypes.byref(val),
+                    ctypes.sizeof(val),
+                )
+                if res == 0:
+                    info["dark_titlebar"] = True
+                    break
+        except Exception:  # noqa: BLE001
+            pass
+
+        # 2. 按窗口实际 DPI 精准加载小图（标题栏）与大图（任务栏 / Alt+Tab）
+        if ico_file and os.path.isfile(ico_file):
+            SM_CXICON = 11
+            SM_CXSMICON = 49
+            IMAGE_ICON = 1
+            LR_LOADFROMFILE = 0x0010
+            WM_SETICON = 0x0080
+            ICON_SMALL = 0
+            ICON_BIG = 1
+
+            dpi = 96
+            try:
+                dpi = int(user32.GetDpiForWindow(wintypes.HWND(hwnd)) or 96)
+            except Exception:  # noqa: BLE001
+                dpi = 96
+
+            try:
+                big_sz = int(user32.GetSystemMetricsForDpi(SM_CXICON, dpi))
+                small_sz = int(user32.GetSystemMetricsForDpi(SM_CXSMICON, dpi))
+            except Exception:  # noqa: BLE001
+                big_sz = int(user32.GetSystemMetrics(SM_CXICON) or 32)
+                small_sz = int(user32.GetSystemMetrics(SM_CXSMICON) or 16)
+
+            user32.LoadImageW.restype = wintypes.HANDLE
+            user32.LoadImageW.argtypes = [
+                wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
+                ctypes.c_int, ctypes.c_int, wintypes.UINT,
+            ]
+            user32.SendMessageW.argtypes = [
+                wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+            ]
+
+            h_big = user32.LoadImageW(
+                None, ico_file, IMAGE_ICON, big_sz, big_sz, LR_LOADFROMFILE)
+            h_small = user32.LoadImageW(
+                None, ico_file, IMAGE_ICON, small_sz, small_sz, LR_LOADFROMFILE)
+
+            # 保持句柄引用直到窗口退出，避免被提前回收
+            if h_big:
+                user32.SendMessageW(
+                    wintypes.HWND(hwnd), WM_SETICON, ICON_BIG, int(h_big))
+                info["icon_big_px"] = big_sz
+            if h_small:
+                user32.SendMessageW(
+                    wintypes.HWND(hwnd), WM_SETICON, ICON_SMALL, int(h_small))
+                info["icon_small_px"] = small_sz
+            win._continuum_hicons = (h_big, h_small)
+            info["dpi"] = dpi
+            info["applied"] = bool(h_big or h_small)
+    except Exception as exc:  # noqa: BLE001
+        _write_log(f"windows window polish skipped: {exc}")
+    return info
+
+
 def show_desktop_window(
     open_url: str,
     version: str,
@@ -334,11 +455,13 @@ def show_desktop_window(
         _write_log(f"pywebview import failed, fallback to browser mode: {exc}")
         return (False, 1)
 
+    _set_windows_app_id()
     webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
     webview.settings["ALLOW_DOWNLOADS"] = True
 
     storage = webview_storage_dir()
-    win_icon = (icon_path("ico") if os.name == "nt" else icon_path("png")) or None
+    ico_file = icon_path("ico")
+    win_icon = (ico_file if os.name == "nt" else icon_path("png")) or None
     gui_backend = "edgechromium" if os.name == "nt" else (
         "cocoa" if sys.platform == "darwin" else None
     )
@@ -346,9 +469,11 @@ def show_desktop_window(
     verify_state: dict = {"ok": False, "title": "", "lang": "", "error": ""}
 
     def _on_start(win) -> None:
+        polish_info = _apply_windows_window_polish(win, ico_file)
         if not verify_and_close:
             _write_ready_file(ready_file, open_url)
             return
+        verify_state["window_polish"] = polish_info
         deadline = time.monotonic() + 18.0
         while time.monotonic() < deadline:
             try:

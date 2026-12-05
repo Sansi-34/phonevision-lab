@@ -55,8 +55,8 @@ class PortableIconAssetsTest(unittest.TestCase):
 
         with Image.open(ico_path) as im_ico:
             sizes = set(im_ico.info.get("sizes") or ())
-            for req in ((16, 16), (32, 32), (48, 48), (256, 256)):
-                self.assertIn(req, sizes, f"app.ico 缺少分辨率 {req}")
+            for req in ((16, 16), (20, 20), (24, 24), (32, 32), (40, 40), (48, 48), (256, 256)):
+                self.assertIn(req, sizes, f"app.ico 缺少高 DPI 分辨率 {req}")
 
         with open(icns_path, "rb") as fh:
             raw_icns = fh.read()
