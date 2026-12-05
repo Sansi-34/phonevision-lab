@@ -3,7 +3,7 @@
 # Continuum (PhoneVision Lab Web) — 原生 macOS .app 独立便携包构建脚本
 #
 # 用途：在 macOS（Apple Silicon arm64 或 Intel x86_64）宿主机或 GitHub
-# Actions macos-14 runner 上构建完全零 Python 依赖的 Continuum.app，
+# Actions macos-latest runner 上构建完全零 Python 依赖的 Continuum.app，
 # 执行端到端无头烟雾验收并输出 ZIP + SHA-256 + build-info.json。
 #
 # 用法：
