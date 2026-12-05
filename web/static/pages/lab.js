@@ -17,11 +17,12 @@
 (function () {
   "use strict";
 
-  var FRAME_INTERVAL_MS = 200;
+  var FRAME_WAIT_MS = 250;
+  var FRAME_ERROR_BACKOFF_MS = 180;
   var STATUS_INTERVAL_MS = 1000;
-  var PARAM_DEBOUNCE_MS = 300;
-  var DISPLAYED_THROTTLE_MS = 1000;
-  var FRAME_QUALITY = 82;
+  var PARAM_DEBOUNCE_MS = 80;
+  var DISPLAYED_FLUSH_MS = 500;
+  var FRAME_QUALITY = 76;
   var MIN_CANVAS_W = 360;
 
   var DEFAULT_VISION_PARAMS = {
@@ -379,7 +380,10 @@
       // ---- 状态与生命周期追踪 ----
       var destroyed = false;
       var frameTimer = null;
+      var frameRaf = null;
+      var frameAbort = null;
       var statusTimer = null;
+      var displayedTimer = null;
       var paramDebounce = null;
       var resizeDebounce = null;
       var activeDragCleanup = null;
@@ -390,8 +394,11 @@
       var localParams = Object.assign({}, DEFAULT_VISION_PARAMS);
       var sourceKind = "phone";
       var paused = false;
-      var lastDisplayedAt = 0;
+      var displayedPending = 0;
       var frameRequestSeq = 0;
+      var lastFrameNumber = null;
+      var lastVisionVersion = null;
+      var activeObjectUrl = "";
       var lastGoodUrl = "";
       var everHadFrame = false;
       var lastStatus = null;
@@ -557,7 +564,7 @@
             '<div class="lab-diag-item"><span>连接状态机</span><span>' + esc(d.state_label || d.state || "disconnected") + "</span></div>" +
             '<div class="lab-diag-item"><span>累计接收 / 无效帧</span><span>' + esc(d.connected ? (d.received_frames + " / " + d.invalid_frames) : "—") + "</span></div>" +
             '<div class="lab-diag-item"><span>最新帧龄</span><span>' + esc(d.connected ? (d.frame_age_seconds + " s") : "—") + "</span></div>" +
-            '<div class="lab-diag-item"><span>帧节拍 / 质量</span><span>' + FRAME_INTERVAL_MS + " ms · JPEG Q=" + FRAME_QUALITY + "</span></div>" +
+            '<div class="lab-diag-item"><span>帧同步 / 质量</span><span>连续新帧（≤' + FRAME_WAIT_MS + " ms）· JPEG Q=" + FRAME_QUALITY + "</span></div>" +
           "</div>";
       }
 
@@ -752,11 +759,12 @@
           renderSampleCanvas();
           logLine("info", "lab", "已切换至本地示例图（jade-study.jpg，非实时设备）");
         } else {
+          lastFrameNumber = null;
           sampleCanvas.hidden = true;
           hudSource.textContent = "真实手机流 · 本地服务解析";
           hudSource.className = "lab-hud-chip";
           renderStatus(lastStatus || { connected: false, state: "disconnected" });
-          scheduleNextFrame();
+          scheduleNextFrame(0);
           logLine("info", "lab", "已切换至真实手机 MJPEG 流");
         }
       }
@@ -798,7 +806,12 @@
         if (sourceKind === "phone" && lastStatus && lastStatus.connected) {
           hudState.textContent = paused ? "已暂停预览" : (lastStatus.frame_stale ? "画面中断" : "推流中");
         }
-        if (!paused) scheduleNextFrame();
+        if (paused) {
+          stopFrameLoop();
+        } else {
+          lastFrameNumber = null;
+          scheduleNextFrame(0);
+        }
         logLine("info", "lab", paused ? "视口帧刷新已暂停" : "视口帧刷新已恢复");
       }
       pauseBtn.addEventListener("click", togglePause);
@@ -890,15 +903,32 @@
         frameImg.hidden = false;
       }
 
+      function revokeObjectUrl(url) {
+        if (url && typeof URL !== "undefined" && typeof URL.revokeObjectURL === "function") {
+          try { URL.revokeObjectURL(url); } catch (e) { /* ignore */ }
+        }
+      }
+
       function resetDisconnectedMedia() {
         stopFrameLoop();
         frameRequestSeq++;
         frameInFlight = false;
+        lastFrameNumber = null;
+        lastVisionVersion = null;
         lastGoodUrl = "";
         everHadFrame = false;
+        displayedPending = 0;
+        if (displayedTimer) {
+          clearTimeout(displayedTimer);
+          displayedTimer = null;
+        }
         frameImg.onload = null;
         frameImg.onerror = null;
         frameImg.removeAttribute("src");
+        if (activeObjectUrl) {
+          revokeObjectUrl(activeObjectUrl);
+          activeObjectUrl = "";
+        }
         frameImg.hidden = true;
       }
 
@@ -1032,6 +1062,7 @@
         try {
           var st = await PVL.api("/api/vision/mode", { method: "POST", body: { mode: modeId } });
           renderVisionState(st);
+          kickFrameRefresh();
           logLine("info", "vision", "切换视觉模式 → " + (st.mode_label || modeId));
         } catch (error) {
           PVL.toast("切换模式失败：" + PVL.describeError(error).message, "danger");
@@ -1063,6 +1094,7 @@
             var out = root.querySelector("#lab-out-" + p.key);
             if (out) out.textContent = String(p.value);
           });
+          kickFrameRefresh();
           logLine("info", "vision", "参数更新 " + JSON.stringify(body));
         } catch (error) {
           PVL.toast("参数提交失败：" + PVL.describeError(error).message, "danger");
@@ -1082,6 +1114,7 @@
         try {
           var st = await PVL.api("/api/vision/params", { method: "POST", body: { params: patch } });
           renderVisionState(st);
+          kickFrameRefresh();
           logLine("info", "vision", "已恢复当前模式默认参数");
           PVL.toast("已恢复默认参数", "info");
         } catch (error) {
@@ -1089,57 +1122,188 @@
         }
       });
 
-      // ---- 串行帧拉取（杜绝并发视频请求堆积） ----
+      // ---- 低延迟串行连续刷新（按帧号短长轮询 + 零硬等待，杜绝并发堆积） ----
       function stopFrameLoop() {
         if (frameTimer) {
           clearTimeout(frameTimer);
           frameTimer = null;
         }
+        if (frameRaf && typeof cancelAnimationFrame === "function") {
+          cancelAnimationFrame(frameRaf);
+          frameRaf = null;
+        }
+        if (frameAbort) {
+          try { frameAbort.abort(); } catch (e) { /* ignore */ }
+          frameAbort = null;
+        }
+        frameInFlight = false;
       }
 
-      function scheduleNextFrame() {
+      function kickFrameRefresh() {
+        lastVisionVersion = null;
         if (destroyed || paused || sourceKind !== "phone" || !lastStatus || !lastStatus.connected) return;
-        if (frameInFlight || frameTimer) return;
+        // 若正在长轮询等待同一帧，中断旧等待立即拉取最新模式/参数画面
+        if (frameAbort) {
+          frameRequestSeq++;
+          stopFrameLoop();
+          scheduleNextFrame(0);
+        }
+      }
+
+      function scheduleNextFrame(delayMs) {
+        if (destroyed || paused || sourceKind !== "phone" || !lastStatus || !lastStatus.connected) return;
+        if (frameInFlight || frameTimer || frameRaf) return;
+        var wait = typeof delayMs === "number" ? delayMs : 0;
+        if (wait <= 0 && typeof requestAnimationFrame === "function") {
+          frameRaf = requestAnimationFrame(function () {
+            frameRaf = null;
+            pullSingleFrame();
+          });
+          return;
+        }
         frameTimer = setTimeout(function () {
           frameTimer = null;
           pullSingleFrame();
-        }, FRAME_INTERVAL_MS);
+        }, Math.max(0, wait));
+      }
+
+      function buildFrameUrl(useLongPoll) {
+        var qs = "quality=" + FRAME_QUALITY;
+        if (useLongPoll && lastFrameNumber !== null) {
+          qs += "&after=" + encodeURIComponent(String(lastFrameNumber)) + "&wait=" + FRAME_WAIT_MS;
+          if (lastVisionVersion !== null) {
+            qs += "&v=" + encodeURIComponent(String(lastVisionVersion));
+          }
+        } else {
+          qs += "&t=" + Date.now();
+        }
+        return "/api/vision/frame?" + qs;
       }
 
       function pullSingleFrame() {
         if (destroyed || paused || sourceKind !== "phone" || !lastStatus || !lastStatus.connected || frameInFlight) return;
         frameInFlight = true;
         var seq = ++frameRequestSeq;
-        var url = "/api/vision/frame?quality=" + FRAME_QUALITY + "&t=" + Date.now();
 
-        frameImg.onload = function () {
+        var canStreamFetch = typeof fetch === "function" &&
+          typeof URL !== "undefined" && typeof URL.createObjectURL === "function";
+
+        if (!canStreamFetch) {
+          var fallbackUrl = buildFrameUrl(false);
+          frameImg.onload = function () {
+            frameInFlight = false;
+            if (destroyed || seq !== frameRequestSeq || sourceKind !== "phone") return;
+            lastGoodUrl = fallbackUrl;
+            everHadFrame = true;
+            showLiveStage();
+            notifyDisplayed();
+            scheduleNextFrame(16);
+          };
+          frameImg.onerror = function () {
+            frameInFlight = false;
+            if (destroyed || seq !== frameRequestSeq) return;
+            if (lastGoodUrl && frameImg.getAttribute("src") !== lastGoodUrl) {
+              frameImg.src = lastGoodUrl;
+            } else if (!lastGoodUrl) {
+              frameImg.removeAttribute("src");
+            }
+            frameImg.hidden = !lastGoodUrl;
+            scheduleNextFrame(FRAME_ERROR_BACKOFF_MS);
+          };
+          frameImg.src = fallbackUrl;
+          return;
+        }
+
+        var controller = typeof AbortController === "function" ? new AbortController() : null;
+        frameAbort = controller;
+        var url = buildFrameUrl(true);
+
+        fetch(url, {
+          cache: "no-store",
+          signal: controller ? controller.signal : undefined,
+        }).then(function (resp) {
+          if (destroyed || seq !== frameRequestSeq || sourceKind !== "phone") {
+            frameInFlight = false;
+            return null;
+          }
+          if (resp.status === 204) {
+            frameAbort = null;
+            frameInFlight = false;
+            scheduleNextFrame(0);
+            return null;
+          }
+          if (!resp.ok) {
+            throw new Error("HTTP " + resp.status);
+          }
+          var nextNum = resp.headers && resp.headers.get("X-Frame-Number");
+          var nextVer = resp.headers && resp.headers.get("X-Vision-Version");
+          return resp.blob().then(function (blob) {
+            return { blob: blob, num: nextNum, ver: nextVer };
+          });
+        }).then(function (payload) {
+          if (!payload) return;
+          if (destroyed || seq !== frameRequestSeq || sourceKind !== "phone") {
+            frameInFlight = false;
+            return;
+          }
+          frameAbort = null;
+          if (payload.num !== null && payload.num !== undefined && payload.num !== "") {
+            var parsedNum = parseInt(payload.num, 10);
+            if (!isNaN(parsedNum)) lastFrameNumber = parsedNum;
+          }
+          if (payload.ver !== null && payload.ver !== undefined && payload.ver !== "") {
+            var parsedVer = parseInt(payload.ver, 10);
+            if (!isNaN(parsedVer)) lastVisionVersion = parsedVer;
+          }
+          var blobUrl = URL.createObjectURL(payload.blob);
+          var prevUrl = activeObjectUrl;
+          frameImg.onload = function () {
+            frameInFlight = false;
+            if (destroyed || seq !== frameRequestSeq || sourceKind !== "phone") {
+              revokeObjectUrl(blobUrl);
+              return;
+            }
+            if (prevUrl && prevUrl !== blobUrl) revokeObjectUrl(prevUrl);
+            activeObjectUrl = blobUrl;
+            lastGoodUrl = blobUrl;
+            everHadFrame = true;
+            showLiveStage();
+            notifyDisplayed();
+            scheduleNextFrame(0);
+          };
+          frameImg.onerror = function () {
+            frameInFlight = false;
+            revokeObjectUrl(blobUrl);
+            if (destroyed || seq !== frameRequestSeq) return;
+            scheduleNextFrame(FRAME_ERROR_BACKOFF_MS);
+          };
+          frameImg.src = blobUrl;
+        }).catch(function (err) {
+          frameAbort = null;
           frameInFlight = false;
           if (destroyed || seq !== frameRequestSeq || sourceKind !== "phone") return;
-          lastGoodUrl = url;
-          everHadFrame = true;
-          showLiveStage();
-          notifyDisplayed();
-          scheduleNextFrame();
-        };
-        frameImg.onerror = function () {
-          frameInFlight = false;
-          if (destroyed || seq !== frameRequestSeq) return;
-          if (lastGoodUrl && frameImg.getAttribute("src") !== lastGoodUrl) {
-            frameImg.src = lastGoodUrl;
-          } else if (!lastGoodUrl) {
+          if (err && err.name === "AbortError") return;
+          if (!lastGoodUrl) {
             frameImg.removeAttribute("src");
+            frameImg.hidden = true;
           }
-          frameImg.hidden = !lastGoodUrl;
-          scheduleNextFrame();
-        };
-        frameImg.src = url;
+          scheduleNextFrame(FRAME_ERROR_BACKOFF_MS);
+        });
+      }
+
+      function flushDisplayedCount() {
+        displayedTimer = null;
+        if (destroyed || displayedPending <= 0) return;
+        var batch = Math.min(120, displayedPending);
+        displayedPending = 0;
+        PVL.api("/api/vision/displayed", { method: "POST", body: { count: batch } }).catch(function () {});
       }
 
       function notifyDisplayed() {
-        var now = Date.now();
-        if (now - lastDisplayedAt < DISPLAYED_THROTTLE_MS) return;
-        lastDisplayedAt = now;
-        PVL.api("/api/vision/displayed", { method: "POST", body: {} }).catch(function () {});
+        displayedPending += 1;
+        if (!displayedTimer) {
+          displayedTimer = setTimeout(flushDisplayedCount, DISPLAYED_FLUSH_MS);
+        }
       }
 
       async function pollStatus() {
@@ -1333,6 +1497,8 @@
       return function cleanup() {
         destroyed = true;
         stopFrameLoop();
+        if (displayedTimer) { clearTimeout(displayedTimer); displayedTimer = null; }
+        displayedPending = 0;
         if (activeDragCleanup) { try { activeDragCleanup(); } catch (e) { /* ignore */ } }
         if (statusTimer) { clearInterval(statusTimer); statusTimer = null; }
         if (paramDebounce) { clearTimeout(paramDebounce); paramDebounce = null; }
@@ -1346,6 +1512,10 @@
         frameImg.onload = null;
         frameImg.onerror = null;
         frameImg.removeAttribute("src");
+        if (activeObjectUrl) {
+          revokeObjectUrl(activeObjectUrl);
+          activeObjectUrl = "";
+        }
         frameInFlight = false;
       };
     },

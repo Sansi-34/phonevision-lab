@@ -605,5 +605,121 @@ class PerformanceSeriesDomainRegressionTest(unittest.TestCase):
         self.assertNotIn("e2e_latency", text_dump)
 
 
+class LowLatencyFramePipelineTest(unittest.TestCase):
+    """Web 端低延迟预览管线：帧编码缓存、长轮询 204/即时唤醒、批量 displayed 统计。"""
+
+    def setUp(self):
+        from server import app as web_app
+
+        self.tmp = tempfile.mkdtemp(prefix="pvl-lowlat-")
+        os.environ["PVL_DATA_DIR"] = self.tmp
+        with web_app._services_lock:
+            web_app._services.clear()
+        self.server = web_app.create_server("127.0.0.1", 0)
+        self.port = self.server.server_address[1]
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self):
+        from server import app as web_app
+        self.server.shutdown()
+        self.server.server_close()
+        with web_app._services_lock:
+            web_app._services.clear()
+        os.environ.pop("PVL_DATA_DIR", None)
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+    def _raw_request(self, method: str, path: str, body: dict | None = None):
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        try:
+            headers = {"Host": f"127.0.0.1:{self.port}"}
+            payload = None
+            if body is not None:
+                payload = json.dumps(body).encode("utf-8")
+                headers["Content-Type"] = "application/json"
+            conn.request(method, path, body=payload, headers=headers)
+            resp = conn.getresponse()
+            raw = resp.read()
+            return resp.status, dict(resp.getheaders()), raw
+        finally:
+            conn.close()
+
+    def test_frame_cache_204_wait_and_batch_displayed(self):
+        from unittest import mock
+        import numpy as np
+        from server import app as web_app
+
+        frame1 = np.zeros((48, 64, 3), dtype=np.uint8)
+        frame1[:] = (20, 120, 220)
+        frame2 = np.zeros((48, 64, 3), dtype=np.uint8)
+        frame2[:] = (220, 40, 20)
+
+        class FakeModel:
+            def __init__(self):
+                self.current = (frame1, 10)
+                self.refresh_calls = 0
+                self.displayed_calls = 0
+
+            def refresh(self):
+                self.refresh_calls += 1
+
+            def get_latest_frame(self):
+                return self.current
+
+            def mark_frame_displayed(self):
+                self.displayed_calls += 1
+
+            def stop(self):
+                pass
+
+        fake_model = FakeModel()
+        dev = web_app.services()["device"]
+        dev._model = fake_model
+
+        # 1) 同一帧连续请求命中 JPEG 编码缓存，cv2.imencode 仅调用 1 次
+        with mock.patch("server.device.cv2.imencode", wraps=__import__("cv2").imencode) as spy:
+            st1, h1, b1 = self._raw_request("GET", "/api/vision/frame?quality=76")
+            st2, h2, b2 = self._raw_request("GET", "/api/vision/frame?quality=76")
+            self.assertEqual(st1, 200)
+            self.assertEqual(st2, 200)
+            self.assertEqual(b1, b2)
+            self.assertTrue(b1.startswith(b"\xff\xd8"))
+            self.assertEqual(h1.get("X-Frame-Number"), "10")
+            self.assertEqual(h2.get("X-Frame-Number"), "10")
+            self.assertEqual(spy.call_count, 1)
+        self.assertGreaterEqual(fake_model.refresh_calls, 2)
+
+        # 2) 携带 after=10&v=0&wait=40 且无新帧 → 返回 204 No Content（零流量）
+        ver = h1.get("X-Vision-Version")
+        st_nc, h_nc, b_nc = self._raw_request(
+            "GET", f"/api/vision/frame?quality=76&after=10&v={ver}&wait=40"
+        )
+        self.assertEqual(st_nc, 204)
+        self.assertEqual(b_nc, b"")
+        self.assertEqual(h_nc.get("X-Frame-Number"), "10")
+
+        # 3) 切换模式后 vision_version 自增，即使帧号仍为 10 也立刻返回 200 新画面
+        dev.set_mode("gray")
+        st_mode, h_mode, b_mode = self._raw_request(
+            "GET", f"/api/vision/frame?quality=76&after=10&v={ver}&wait=40"
+        )
+        self.assertEqual(st_mode, 200)
+        self.assertNotEqual(h_mode.get("X-Vision-Version"), ver)
+        self.assertTrue(b_mode.startswith(b"\xff\xd8"))
+
+        # 4) 新帧到达（帧号 11）立刻返回 200
+        fake_model.current = (frame2, 11)
+        st_new, h_new, _ = self._raw_request(
+            "GET", f"/api/vision/frame?quality=76&after=10&v={h_mode.get('X-Vision-Version')}&wait=40"
+        )
+        self.assertEqual(st_new, 200)
+        self.assertEqual(h_new.get("X-Frame-Number"), "11")
+
+        # 5) 批量上报 displayed 准确累加
+        st_d, _, _ = self._raw_request("POST", "/api/vision/displayed", {"count": 6})
+        self.assertEqual(st_d, 200)
+        self.assertEqual(fake_model.displayed_calls, 6)
+
+
 if __name__ == "__main__":
     unittest.main()

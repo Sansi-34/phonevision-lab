@@ -26,7 +26,7 @@ from .util import (  # noqa: E402
     ApiError, ERR_BAD_REQUEST, ERR_FORBIDDEN, ERR_INTERNAL, ERR_NOT_FOUND,
     LOOPBACK_HOSTS, MAX_BODY_BYTES, SECURITY_HEADERS, cors_headers,
     image_content_type, is_loopback_origin, safe_float, safe_int, send_bytes,
-    send_error, send_json,
+    send_error, send_json, send_no_content,
 )
 
 # 单进程并发上限：超过后新连接直接 503，避免线程被无限请求堆满。
@@ -160,15 +160,41 @@ def _build_routes() -> list:
     def vision_frame(ctx):
         quality = safe_int(ctx.query.get("quality") or 82, 82,
                            minimum=1, maximum=100)
-        body = ctx.device.frame_jpeg(quality=quality)
-        return ("bytes", body, "image/jpeg")
+        raw_after = ctx.query.get("after")
+        after_frame = (
+            safe_int(raw_after, 0, minimum=0, maximum=2**63 - 1)
+            if raw_after not in (None, "") else None
+        )
+        raw_ver = ctx.query.get("v")
+        after_version = (
+            safe_int(raw_ver, 0, minimum=0, maximum=2**63 - 1)
+            if raw_ver not in (None, "") else None
+        )
+        wait_ms = safe_int(ctx.query.get("wait") or 0, 0,
+                           minimum=0, maximum=500)
+        body, number, version = ctx.device.frame_jpeg_with_meta(
+            quality=quality,
+            after_frame=after_frame,
+            after_version=after_version,
+            wait_ms=wait_ms,
+        )
+        headers = [
+            ("X-Frame-Number", str(number)),
+            ("X-Vision-Version", str(version)),
+            ("Access-Control-Expose-Headers", "X-Frame-Number, X-Vision-Version"),
+        ]
+        if body is None:
+            return ("no_content", headers)
+        return ("bytes", body, "image/jpeg", headers)
 
     def vision_snapshot(ctx):
         body = ctx.device.snapshot_jpeg()
         return ("bytes", body, "image/jpeg")
 
     def vision_displayed(ctx):
-        ctx.device.mark_frame_displayed()
+        data = ctx.body() or {}
+        count = _opt_int(data, "count", 1, 1, 120)
+        ctx.device.mark_frame_displayed(count=count)
         return {"ok": True}
 
     def vision_metrics(ctx):
@@ -324,7 +350,8 @@ def _build_routes() -> list:
         Route("GET", r"/api/vision/state", vision_state),
         Route("POST", r"/api/vision/mode", vision_mode),
         Route("POST", r"/api/vision/params", vision_params),
-        Route("GET", r"/api/vision/frame", vision_frame, _q("quality")),
+        Route("GET", r"/api/vision/frame", vision_frame,
+              _q("quality", "after", "v", "wait")),
         Route("GET", r"/api/vision/snapshot", vision_snapshot),
         Route("POST", r"/api/vision/displayed", vision_displayed),
         Route("GET", r"/api/vision/metrics", vision_metrics),
@@ -415,9 +442,12 @@ class ApiHandler(BaseHTTPRequestHandler):
         """Server 头只暴露产品名与版本，不暴露 Python/解释器版本。"""
         return self.server_version
 
-    # 静默访问日志里的静态资源噪声，但保留 API 日志便于本地排查
+    # 静默高频视频帧正常响应的刷屏日志，保留其他 API 与错误请求便于排查
     def log_message(self, fmt, *args):  # noqa: A003 - 标准库钩子
-        sys.stderr.write("[web] %s\n" % (fmt % args))
+        msg = fmt % args
+        if "/api/vision/frame" in msg and (" 200 " in msg or " 204 " in msg):
+            return
+        sys.stderr.write("[web] %s\n" % msg)
 
     # ------------------------------------------------------------------
     # 入口防护：Host / Origin / Sec-Fetch-Site
@@ -641,8 +671,13 @@ class ApiHandler(BaseHTTPRequestHandler):
                 send_error(self, ERR_BAD_REQUEST, "请求体过大", 413)
                 return
             if isinstance(result, tuple) and result[0] == "bytes":
-                _, body, content_type = result
-                send_bytes(self, body, content_type)
+                body = result[1]
+                content_type = result[2]
+                extra = result[3] if len(result) > 3 else None
+                send_bytes(self, body, content_type, extra_headers=extra)
+            elif isinstance(result, tuple) and result[0] == "no_content":
+                extra = result[1] if len(result) > 1 else None
+                send_no_content(self, extra_headers=extra)
             else:
                 send_json(self, {"ok": True, "data": result})
             return

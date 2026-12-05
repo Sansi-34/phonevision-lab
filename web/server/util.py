@@ -178,16 +178,27 @@ def read_json(handler: BaseHTTPRequestHandler) -> dict:
 
 
 def send_bytes(handler: BaseHTTPRequestHandler, body: bytes, content_type: str,
-               cache_seconds: int = 0) -> None:
+               cache_seconds: int = 0,
+               extra_headers: list[tuple[str, str]] | None = None) -> None:
     """发送二进制响应（截图、缩略图、模型包）。"""
     handler.send_response(200)
     handler.send_header("Content-Type", content_type)
     handler.send_header("Content-Length", str(len(body)))
     handler.send_header("Cache-Control",
                         "no-store" if cache_seconds <= 0 else f"max-age={cache_seconds}")
-    _write_headers(handler, [])
+    _write_headers(handler, list(extra_headers or []))
     handler.end_headers()
     handler.wfile.write(body)
+
+
+def send_no_content(handler: BaseHTTPRequestHandler,
+                    extra_headers: list[tuple[str, str]] | None = None) -> None:
+    """发送 204 无内容响应（例如长轮询等待窗口内暂无新帧）。"""
+    handler.send_response(204)
+    handler.send_header("Content-Length", "0")
+    handler.send_header("Cache-Control", "no-store")
+    _write_headers(handler, list(extra_headers or []))
+    handler.end_headers()
 
 
 def safe_int(value, default: int, minimum: int | None = None,

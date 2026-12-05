@@ -121,6 +121,8 @@ class DeviceSession:
         self._ping_info: dict = {}
         self._mode = vision_modes.MODE_ORIGINAL
         self._params = dict(vision_modes.DEFAULT_PARAMS)
+        self._vision_version = 0
+        self._encoded_cache: tuple[tuple, bytes] | None = None
         self._connected_at = 0.0
         self._last_error = ""
 
@@ -166,10 +168,21 @@ class DeviceSession:
         with self._lock:
             model = self._model
             self._model = None
+            self._encoded_cache = None
         if model is not None:
             try:
                 model.stop()
             except Exception:  # noqa: BLE001 - 停止失败不影响后续连接
+                pass
+
+    @staticmethod
+    def _refresh_model(model) -> None:
+        """驱动 AppModel 同步 reader 统计与帧新鲜度（纯内存操作，无网络阻塞）。"""
+        refresh = getattr(model, "refresh", None)
+        if callable(refresh):
+            try:
+                refresh()
+            except Exception:  # noqa: BLE001 - 刷新异常不影响调用
                 pass
 
     @property
@@ -207,6 +220,7 @@ class DeviceSession:
                 "last_ping_at": None,
             }
 
+        self._refresh_model(model)
         snap = model.snapshot()
         state = snap.connection_state
         return {
@@ -244,13 +258,17 @@ class DeviceSession:
         if mode_id not in known:
             raise ApiError("bad_request", f"未知视觉模式: {mode_id}")
         with self._lock:
-            self._mode = mode_id
+            if self._mode != mode_id:
+                self._mode = mode_id
+                self._vision_version += 1
+                self._encoded_cache = None
 
     def set_params(self, values: dict) -> None:
         """按范围校验并更新当前参数（只接受已知键，避免注入任意参数）。"""
         if not isinstance(values, dict):
             raise ApiError("bad_request", "参数必须是对象")
         with self._lock:
+            changed = False
             for key, value in values.items():
                 if key not in PARAM_RANGES:
                     continue
@@ -259,20 +277,30 @@ class DeviceSession:
                     number = int(round(float(value)))
                 except (TypeError, ValueError):
                     raise ApiError("bad_request", f"参数 {key} 必须是数字")
-                self._params[key] = max(low, min(high, number))
+                clamped = max(low, min(high, number))
+                if self._params.get(key) != clamped:
+                    self._params[key] = clamped
+                    changed = True
+            if changed:
+                self._vision_version += 1
+                self._encoded_cache = None
 
     def reset_params(self) -> None:
         with self._lock:
             self._params = dict(vision_modes.DEFAULT_PARAMS)
+            self._vision_version += 1
+            self._encoded_cache = None
 
     def vision_state(self) -> dict:
         with self._lock:
             mode = self._mode
             params = dict(self._params)
+            version = self._vision_version
         meta = next((m for m in VISION_MODES if m["id"] == mode), VISION_MODES[0])
         return {
             "mode": mode,
             "mode_label": meta["label"],
+            "version": version,
             "params": [
                 {
                     "key": key,
@@ -302,6 +330,7 @@ class DeviceSession:
         model = self._model
         if model is None:
             raise ApiError(ERR_NOT_CONNECTED, "尚未连接手机，请先连接设备")
+        self._refresh_model(model)
         frame, number = model.get_latest_frame()
         if frame is None or number is None:
             raise ApiError(ERR_NO_FRAME,
@@ -316,13 +345,63 @@ class DeviceSession:
             params = dict(self._params)
         return vision_modes.apply_mode(mode, frame, params), number
 
+    def frame_jpeg_with_meta(
+        self,
+        quality: int = 82,
+        after_frame: int | None = None,
+        after_version: int | None = None,
+        wait_ms: int = 0,
+    ) -> tuple[bytes | None, int, int]:
+        """取处理后的 JPEG 字节及 (帧号, 视觉参数版本)，支持短长轮询与单帧编码缓存。
+
+        - 若调用方传入 after_frame 且 wait_ms > 0：在最多 wait_ms 毫秒内以 10ms 间隔
+          等待新帧到达或视觉模式/参数变更；超时仍无变化时返回 (None, number, version)，
+          由 HTTP 层回 204，避免重复编码与无意义传输。
+        - 同一 (帧号, 模式, 参数版本, 质量) 命中缓存时直接复用 JPEG 字节。
+        """
+        quality = max(1, min(100, int(quality)))
+        wait_sec = max(0.0, min(0.5, float(wait_ms) / 1000.0))
+        deadline = time.monotonic() + wait_sec if wait_sec > 0.0 else 0.0
+
+        while True:
+            frame, number = self.latest_frame()
+            with self._lock:
+                mode = self._mode
+                params = dict(self._params)
+                version = self._vision_version
+                cached = self._encoded_cache
+
+            unchanged = (
+                after_frame is not None
+                and number == after_frame
+                and (after_version is None or version == after_version)
+            )
+            if unchanged:
+                if deadline > 0.0 and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                    continue
+                if wait_sec > 0.0:
+                    return None, int(number), int(version)
+
+            cache_key = (int(number), mode, int(version), quality)
+            if cached is not None and cached[0] == cache_key:
+                return cached[1], int(number), int(version)
+
+            processed = vision_modes.apply_mode(mode, frame, params)
+            ok, buffer = cv2.imencode(
+                ".jpg", processed, [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+            if not ok:
+                raise ApiError("internal_error", "JPEG 编码失败")
+            encoded = buffer.tobytes()
+            with self._lock:
+                self._encoded_cache = (cache_key, encoded)
+            return encoded, int(number), int(version)
+
     def frame_jpeg(self, quality: int = 82) -> bytes:
-        processed, _number = self.processed_frame()
-        ok, buffer = cv2.imencode(
-            ".jpg", processed, [int(cv2.IMWRITE_JPEG_QUALITY), int(quality)])
-        if not ok:
-            raise ApiError("internal_error", "JPEG 编码失败")
-        return buffer.tobytes()
+        body, _number, _version = self.frame_jpeg_with_meta(quality=quality)
+        if body is None:
+            raise ApiError(ERR_NO_FRAME, "当前没有可用画面")
+        return body
 
     def snapshot_jpeg(self, quality: int = 92) -> bytes:
         """截图：原始画面（不应用当前模式），便于复盘"看到的是什么"。"""
@@ -361,11 +440,13 @@ class DeviceSession:
                            if status["width"] and status["height"] else None),
         }
 
-    def mark_frame_displayed(self) -> None:
-        """前端每显示一帧调用一次，用于计算真实显示帧率。"""
+    def mark_frame_displayed(self, count: int = 1) -> None:
+        """前端每显示一帧（或批量汇总）调用一次，用于计算真实显示帧率。"""
         model = self._model
         if model is not None:
-            model.mark_frame_displayed()
+            n = max(1, min(120, int(count)))
+            for _ in range(n):
+                model.mark_frame_displayed()
 
 
 _STATE_LABELS = {
