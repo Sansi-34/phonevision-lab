@@ -18,6 +18,8 @@
     构建后保留 .venv-web-build 虚拟环境（默认清理）。
 .PARAMETER PythonExe
     可选：显式指定已安装构建依赖的 python.exe（配合 -NoInstall 复用本地环境）。
+.PARAMETER SkipDesktopVerify
+    可选：跳过原生 WebView2 窗口弹窗验收（仅用于无交互桌面的 CI runner，仍执行完整无头 HTTP/API 烟雾测试）。
 
 .EXAMPLE
     .\web\scripts\build_windows.ps1                  # 完整干净构建
@@ -28,6 +30,7 @@ param(
     [switch]$SkipTests,
     [switch]$NoInstall,
     [switch]$KeepVenv,
+    [switch]$SkipDesktopVerify,
     [string]$PythonExe = ""
 )
 
@@ -205,12 +208,19 @@ Copy-Item -LiteralPath $LicenseFile -Destination (Join-Path $DistApp "LICENSE") 
 Copy-Item -LiteralPath $NoticesFile -Destination (Join-Path $DistApp "THIRD_PARTY_NOTICES.md") -Force
 
 # ------------------------------------------------------------------
-# 9. 冻结版 EXE 端到端真机烟雾测试（HTTP 全接口 + 原生 WebView2 桌面窗口）
+# 9. 冻结版 EXE 端到端真机烟雾测试（HTTP 全接口 + 可选原生 WebView2 桌面窗口）
 # ------------------------------------------------------------------
 Write-Host "== 冻结版 EXE 端到端烟雾与桌面窗口验收 ==" -ForegroundColor Cyan
 $SmokePy = Join-Path $ScriptDir "smoke_portable.py"
 if (-not (Test-Path -LiteralPath $SmokePy)) { throw "缺少烟雾脚本：$SmokePy" }
-& $Py $SmokePy --version $Version --cwd $DistApp --verify-desktop -- $ExePath
+$SmokeArgs = @($SmokePy, "--version", $Version, "--cwd", $DistApp)
+if (-not $SkipDesktopVerify) {
+    $SmokeArgs += "--verify-desktop"
+} else {
+    Write-Host "  (已指定 -SkipDesktopVerify，仅执行完整无头 HTTP/API 烟雾验收)" -ForegroundColor Yellow
+}
+$SmokeArgs += @("--", $ExePath)
+& $Py @SmokeArgs
 if ($LASTEXITCODE -ne 0) { throw "冻结版 EXE 烟雾或桌面窗口验收失败，终止发布打包。" }
 
 # ------------------------------------------------------------------
@@ -243,7 +253,7 @@ $BuildInfo = [ordered]@{
     dependencies            = @("pywebview", "opencv-python", "numpy", "requests", "pillow", "tkinter")
     excluded                = @("PySide6", "tensorflow")
     smoke_tested            = $true
-    desktop_window_verified = $true
+    desktop_window_verified = (-not $SkipDesktopVerify)
     notes                   = "Continuum Windows x64 standalone desktop portable build using native Edge WebView2 (no Python installation or external browser required)."
 } | ConvertTo-Json -Depth 4
 Set-Content -Path (Join-Path $Artifacts "$Product.build-info.json") -Value $BuildInfo -Encoding UTF8

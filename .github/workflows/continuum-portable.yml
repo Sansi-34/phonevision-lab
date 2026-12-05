@@ -1,25 +1,31 @@
-# Continuum (PhoneVision Lab Web) — Windows x64 & macOS 便携包手动构建工作流
+# Continuum (PhoneVision Lab Web) — Windows x64 & macOS 便携包构建与版本发布工作流
 #
-# 用途：手动触发（workflow_dispatch）时在 GitHub-hosted runner 上同时构建：
-#   1. Windows x64 免 Python 独立便携包（Continuum-<version>-win-x64.zip）
-#   2. macOS Apple Silicon (arm64) 免 Python 原生 .app 便携包（Continuum-<version>-macos-arm64.zip）
-#   3. macOS 通用便携引导包（Continuum-<version>-macos-universal-portable.tar.gz / .zip）
+# 用途：
+#   - 手动触发（workflow_dispatch）时：仅构建并上传 Actions Artifacts，不创建 GitHub Release；
+#   - 推送版本标签（push tags: v*，如 v0.1.0-alpha.1）时：在云端原生构建全部便携包，
+#     校验版本号与 pc-client/qt_client/version.py 严格一致，并自动创建对应版本的 GitHub Release：
+#       1. Windows x64 免 Python 独立便携包（Continuum-<version>-win-x64.zip）
+#       2. macOS Apple Silicon (arm64) 免 Python 原生 .app 便携包（Continuum-<version>-macos-arm64.zip）
+#       3. macOS 通用便携引导包（Continuum-<version>-macos-universal-portable.zip / .tar.gz）
+#       4. 统一 SHA256SUMS.txt 与各平台 .sha256 / .build-info.json
 #
-# 安全约定（与 pc-client/tests/test_ci_workflows.py 保持完全一致）：
-#   - 顶层 permissions: contents: read（最小权限）。
-#   - 仅 workflow_dispatch 手动触发，不使用 secret、不创建 GitHub Release。
+# 安全约定（与 pc-client/tests/test_ci_workflows.py 保持一致）：
+#   - 顶层 permissions: contents: read（最小权限）；仅 publish-release job 在 tag 触发时提升为 contents: write。
 #   - 所有外部 Action 固定 40 位 commit SHA，并附 # vX.Y.Z 注释。
 #   - 工作流内不含本机绝对路径或用户名。
 name: Continuum portable packages
 
 on:
   workflow_dispatch:
+  push:
+    tags:
+      - "v*"
 
 permissions:
   contents: read
 
 concurrency:
-  group: continuum-portable
+  group: continuum-portable-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
@@ -39,7 +45,7 @@ jobs:
           python-version: "3.12"
 
       - name: Build Windows x64 portable ZIP (tests + PyInstaller + EXE smoke + SHA-256)
-        run: powershell -ExecutionPolicy Bypass -File web/scripts/build_windows.ps1
+        run: powershell -ExecutionPolicy Bypass -File web/scripts/build_windows.ps1 -SkipDesktopVerify
 
       - name: Upload Windows x64 portable artifact
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -86,3 +92,125 @@ jobs:
             artifacts/macos/Continuum-*.build-info.json
           if-no-files-found: error
           retention-days: 14
+
+  publish-release:
+    name: Publish tagged portable GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows-x64, macos-arm64]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Verify tag matches version.py
+        id: ver
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          APP_VER="$(python3 -c "import re; s=open('pc-client/qt_client/version.py', encoding='utf-8').read(); print(re.search(r'__version__\s*=\s*\"([^\"]+)\"', s).group(1))")"
+          EXPECTED_TAG="v${APP_VER}"
+          echo "Tag: ${TAG}, version.py: ${APP_VER}"
+          if [ "${TAG}" != "${EXPECTED_TAG}" ]; then
+            echo "::error::Tag ${TAG} does not match version.py (${EXPECTED_TAG})"
+            exit 1
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${APP_VER}" >> "$GITHUB_OUTPUT"
+          if [[ "${APP_VER}" == *-* ]]; then
+            echo "prerelease=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "prerelease=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download Windows portable artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: Continuum-win-x64-portable
+          path: release-assets
+
+      - name: Download macOS portable artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: Continuum-macos-portable
+          path: release-assets
+
+      - name: Generate unified SHA256SUMS.txt and release notes
+        env:
+          APP_VERSION: ${{ steps.ver.outputs.version }}
+          RELEASE_TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          set -euo pipefail
+          (
+            cd release-assets
+            sha256sum Continuum-${APP_VERSION}-*.zip Continuum-${APP_VERSION}-*.tar.gz | sort -k2 > SHA256SUMS.txt
+          )
+          ls -lh release-assets
+
+          python3 - <<'PYEOF'
+          import os, textwrap
+          ver = os.environ["APP_VERSION"]
+          tag = os.environ["RELEASE_TAG"]
+          notes = textwrap.dedent(f"""
+          # Continuum {tag} — Desktop Portable Packages / 桌面端便携包
+
+          > **Version / 版本号**: `{ver}` (`{tag}`) · **Engine / 引擎**: PhoneVision Lab · **License / 协议**: MIT
+
+          ## Package Matrix / 便携包选型
+
+          | Platform / 平台 | File / 文件名 | Runtime / 运行环境 | Notes / 说明 |
+          |---|---|---|---|
+          | **Windows x64** | `Continuum-{ver}-win-x64.zip` | Standalone (Edge WebView2) | 解压后双击 `Continuum\\Continuum.exe` 即用，无需安装 Python / Extract and launch directly, no Python needed |
+          | **macOS Apple Silicon (M1–M4)** | `Continuum-{ver}-macos-arm64.zip` | Standalone native `.app` (WKWebView) | 原生独立桌面应用束，无需安装 Python / Native self-contained `.app` bundle |
+          | **macOS Universal (Intel + Apple Silicon)** | `Continuum-{ver}-macos-universal-portable.zip` / `.tar.gz` | Bootstrap `.app` (uses system Python 3 on first run) | 跨架构通用引导便携包，适配 Intel Mac / Cross-architecture bootstrap bundle for Intel & Apple Silicon |
+          | **Checksums / 校验清单** | `SHA256SUMS.txt` | SHA-256 | 全部归档文件的统一 SHA-256 校验值 / Unified SHA-256 checksums for all archives |
+
+          ## Highlights / 本版本亮点
+
+          - **Native Standalone Desktop Window / 原生独立桌面窗口**：打开即进入独立桌面软件（Windows Edge WebView2 / macOS WKWebView），不再跳转外部浏览器，关闭窗口自动停止本地服务。
+          - **High-DPI Refined Iconography / 高 DPI 润色图标**：针对 Windows 任务栏 / 标题栏（16–256px 全档位）与 macOS Dock（1024px ICNS）进行光学清晰度优化，支持 Win11 深色标题栏。
+          - **Full Bilingual Experience / 完整中英双语**：支持中文（简体）与 English 实时无刷新切换，附带全新「关于 Continuum / About」页面。
+          - **Local-First Edge Vision Workflow / 端到端本地视觉工作流**：手机推流接入、实时视觉实验、数据集采集与体检、本地训练、TFLite 导出与模拟/真实硬件联动。
+
+          ## Quick Start / 快速上手
+
+          - **Windows**: 解压 `Continuum-{ver}-win-x64.zip` → 进入 `Continuum/` 文件夹 → 双击 `Continuum.exe`。
+          - **macOS**: 解压后若系统提示未公证，右键 `Continuum.app` 选择「打开 / Open」或运行 `xattr -cr Continuum.app` 后双击启动。
+
+          ## Verify Checksums / 校验文件完整性
+
+          ```powershell
+          # Windows PowerShell
+          Get-FileHash .\\Continuum-{ver}-win-x64.zip -Algorithm SHA256
+          ```
+
+          ```bash
+          # macOS / Linux
+          shasum -a 256 -c SHA256SUMS.txt --ignore-missing
+          ```
+          """).lstrip()
+          with open("release-notes.md", "w", encoding="utf-8") as fh:
+              fh.write(notes)
+          PYEOF
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ steps.ver.outputs.tag }}"
+          PRERELEASE="${{ steps.ver.outputs.prerelease }}"
+          TITLE="Continuum ${TAG} (Desktop Portable)"
+          FLAGS=(--title "${TITLE}" --notes-file release-notes.md)
+          if [ "${PRERELEASE}" = "true" ]; then
+            FLAGS+=(--prerelease)
+          fi
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release edit "${TAG}" "${FLAGS[@]}"
+            gh release upload "${TAG}" release-assets/* --clobber
+          else
+            gh release create "${TAG}" release-assets/* "${FLAGS[@]}"
+          fi
