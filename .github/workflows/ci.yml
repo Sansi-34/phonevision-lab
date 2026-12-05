@@ -45,11 +45,19 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install Linux Qt6 offscreen and Xvfb libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1 \
+            libxkbcommon-x11-0 libxcb-cursor0 xvfb
+
       - name: Install pc-client dependencies
         working-directory: pc-client
         run: |
           python -m pip install --disable-pip-version-check --upgrade pip
-          python -m pip install --disable-pip-version-check -r requirements.txt
+          python -m pip install --disable-pip-version-check -r requirements.txt PyYAML
           python -m pip check
 
       - name: Byte-compile all Python sources
@@ -138,7 +146,9 @@ jobs:
 
       - name: Build (lint, unit test, debug + unsigned release APK, unsigned AAB)
         working-directory: android
-        run: ./gradlew lintDebug testDebugUnitTest assembleDebug assembleRelease bundleRelease --no-daemon
+        run: |
+          chmod +x gradlew
+          ./gradlew lintDebug testDebugUnitTest assembleDebug assembleRelease bundleRelease --no-daemon
 
       - name: Upload debug APK
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -162,6 +172,13 @@ jobs:
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
+
+      - name: Install Linux Qt6 offscreen libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libegl1 libgl1 libxkbcommon0 libdbus-1-3 libfontconfig1 \
+            libxkbcommon-x11-0 libxcb-cursor0
 
       - name: Install minimal test deps
         working-directory: pc-client
