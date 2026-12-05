@@ -44,6 +44,8 @@ class ExportGateTest(unittest.TestCase):
 
 
 class ExportUiTest(unittest.TestCase):
+    _app = None
+
     def test_export_runs_off_the_ui_thread(self):
         os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
         from PySide6.QtWidgets import QApplication, QMessageBox
@@ -52,6 +54,7 @@ class ExportUiTest(unittest.TestCase):
         from qt_client.train_panel import TrainPanel
 
         app = QApplication.instance() or QApplication([])
+        type(self)._app = app
         entered, release = threading.Event(), threading.Event()
         with tempfile.TemporaryDirectory(prefix="pvl-qa-export-ui-") as root:
             panel = TrainPanel(Translator(initial_language="zh-CN"))
@@ -85,6 +88,7 @@ class ExportUiTest(unittest.TestCase):
                     time.sleep(0.01)
                 self.assertFalse(panel.export_in_progress())
                 panel.deleteLater()
+                app.processEvents()
 
 
 if __name__ == "__main__":

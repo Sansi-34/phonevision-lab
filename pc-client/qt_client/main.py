@@ -43,6 +43,19 @@ from qt_client.main_window import MainWindow
 from qt_client.version import VERSION_STR
 
 
+def _safe_print(msg: str) -> None:
+    """安全打印中文状态消息：兼容 windowed EXE（stdout=None）与非 UTF-8 控制台（如英文 Windows CP1252）。"""
+    stream = sys.stdout
+    if stream is None:
+        return
+    try:
+        print(msg, file=stream)
+    except UnicodeEncodeError:
+        enc = getattr(stream, "encoding", None) or "ascii"
+        safe_text = msg.encode(enc, errors="replace").decode(enc, errors="replace")
+        print(safe_text, file=stream)
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="PhoneVision Lab 桌面客户端（PySide6 工作台）")
     # 版本号唯一来源是 qt_client/version.py；--version 供打包后的 EXE 与
@@ -83,7 +96,7 @@ def _load_theme(app) -> None:
         with open(qss_path, encoding="utf-8") as fh:
             app.setStyleSheet(fh.read())
     except OSError:
-        print("警告: 找不到 style.qss，使用默认外观。")
+        _safe_print("警告: 找不到 style.qss，使用默认外观。")
 
 
 def _make_translator(args) -> "Translator":
@@ -129,11 +142,11 @@ def _apply_language_and_font(app, lang) -> Translator:
 
 def _print_device_info(ping_info) -> None:
     """把 /ping 设备信息打印到 stdout（源码运行时可见，windowed EXE 无终端则忽略）。"""
-    print(f"手机: {ping_info.get('device', '?')}  "
-          f"{ping_info.get('width', '?')}x{ping_info.get('height', '?')}  "
-          f"采集FPS:{ping_info.get('actualFps', '?')}  状态:{ping_info.get('status', '?')}")
+    _safe_print(f"手机: {ping_info.get('device', '?')}  "
+                f"{ping_info.get('width', '?')}x{ping_info.get('height', '?')}  "
+                f"采集FPS:{ping_info.get('actualFps', '?')}  状态:{ping_info.get('status', '?')}")
     if ping_info.get("status") != "streaming":
-        print("提示：手机当前未在推流，请先在 App 点击\"开始推流\"。")
+        _safe_print("提示：手机当前未在推流，请先在 App 点击\"开始推流\"。")
 
 
 def _run_connected(stream_url, ping_url, ping_info, tr) -> int:
@@ -160,7 +173,7 @@ def main(argv=None):
         ping_info = result.info if result.success else None
         if result.success:
             _print_device_info(ping_info)
-            print(f"流地址: {stream_url}")
+            _safe_print(f"流地址: {stream_url}")
 
         app = _make_application()
         tr = _apply_language_and_font(app, args.lang)
@@ -170,11 +183,11 @@ def main(argv=None):
 
         # CLI 预检失败：源码有终端可打印错误，但 GUI 仍打开预填地址的
         # ConnectionDialog 让用户修正；windowed EXE 不能无提示退出。
-        print(f"错误：{result.error}")
+        _safe_print(f"错误：{result.error}")
         return _run_dialog(app, tr, host=args.host, port=args.port)
 
     # ---- 无参数：双击启动页语义，全程不退出到终端 ----
-    print("PhoneVision Lab：未指定 --host/--stream-url，打开启动页手动连接。")
+    _safe_print("PhoneVision Lab：未指定 --host/--stream-url，打开启动页手动连接。")
     app = _make_application()
     tr = _apply_language_and_font(app, None)
     return _run_dialog(app, tr)
@@ -198,7 +211,7 @@ def _run_dialog(app, tr, host=None, port=None) -> int:
             dialog.port_input.setText(str(port))
 
     def on_connected(stream_url, ping_url):
-        print(f"流地址: {stream_url}")
+        _safe_print(f"流地址: {stream_url}")
         win = MainWindow(stream_url, ping_url, {}, translator=tr)
         win.show()
 

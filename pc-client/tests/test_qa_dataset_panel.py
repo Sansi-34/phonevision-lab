@@ -104,6 +104,8 @@ class DatasetPanelCaptureTest(unittest.TestCase):
             self.assertTrue(scroll.viewport().rect().contains(center))
         finally:
             window.close()
+            window.deleteLater()
+            self.app.processEvents()
 
 
 if __name__ == "__main__":

@@ -31,6 +31,8 @@ if _PC_CLIENT not in sys.path:
 
 import qt_client.logging_config as logging_config  # noqa: E402
 
+_QT_APP = None  # 持有进程级 QApplication 引用，防止被立即 GC 导致 Qt6 重建崩溃
+
 
 def _clean_logger():
     """清空 'phonevision' logger 的 handler，返回 (logger, 原 handlers)。
@@ -98,8 +100,9 @@ class LoggingDirFailureTest(unittest.TestCase):
                 res.QStandardPaths, "writableLocation",
                 side_effect=RuntimeError("Qt 定位失败")):
             # 需要在有 QCoreApplication 时走 QStandardPaths 分支
+            global _QT_APP
             from PySide6.QtWidgets import QApplication
-            QApplication.instance() or QApplication([])
+            _QT_APP = QApplication.instance() or QApplication([])
             self.assertIsNone(res.app_data_dir())
 
 

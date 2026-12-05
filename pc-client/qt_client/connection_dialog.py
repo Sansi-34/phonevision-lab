@@ -456,7 +456,7 @@ class ConnectionDialog(QDialog):
         self._closed = True
         if self._worker is not None and self._worker.isRunning():
             self._worker.stop()
-            # 有界等待：ping_device 自带 5s 超时，这里留足裕量。
-            self._worker.wait(JOIN_TIMEOUT_SECONDS)
+            # 有界等待：QThread.wait 参数单位为毫秒（JOIN_TIMEOUT_SECONDS 为秒）。
+            self._worker.wait(int(JOIN_TIMEOUT_SECONDS * 1000))
         self._cleanup_worker()
         super().closeEvent(event)
