@@ -125,12 +125,12 @@ info = {
     "engine": "PhoneVision Lab",
     "version": version,
     "platform": f"macos-{arch}",
-    "bundle_type": "self-contained-native-app",
+    "bundle_type": "self-contained-desktop-wkwebview",
     "requires_python3_on_first_run": False,
     "built_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     "sha256": sha,
     "smoke_tested": True,
-    "notes": "Native self-contained macOS .app portable bundle built with PyInstaller.",
+    "notes": "Native self-contained macOS .app standalone desktop bundle using WKWebView via pywebview.",
 }
 with open(out_path, "w", encoding="utf-8") as fh:
     json.dump(info, fh, indent=2, ensure_ascii=False)

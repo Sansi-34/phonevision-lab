@@ -143,9 +143,10 @@ class PackagingSpecAndScriptsTest(unittest.TestCase):
         for must_exclude in ("PySide6", "shiboken6", "tensorflow"):
             self.assertIn(f'"{must_exclude}"', excludes_block.group(1))
 
-        # 延迟导入模块齐全
+        # 延迟导入模块与原生 WebView 绑定齐全
         for mod in ("app_model", "connection", "mjpeg_reader", "pvl_dataset",
-                    "pvl_hardware", "pvl_perf", "qt_client.version", "tkinter"):
+                    "pvl_hardware", "pvl_perf", "qt_client.version",
+                    "webview", "tkinter"):
             self.assertIn(f'"{mod}"', src, f"Continuum.spec 缺少 hiddenimport: {mod}")
 
         # 同时支持 macOS BUNDLE
@@ -245,6 +246,11 @@ class MacOsPortableBundleTest(unittest.TestCase):
                 self.assertEqual(plist_data["CFBundleName"], "Continuum")
                 self.assertEqual(plist_data["CFBundleShortVersionString"], res["version"])
                 self.assertEqual(plist_data["CFBundleIconFile"], "AppIcon")
+
+                req_text = tf.extractfile(
+                    members["Continuum/Continuum.app/Contents/Resources/app/requirements-macos.txt"]
+                ).read().decode("utf-8")
+                self.assertIn("pywebview", req_text)
 
             # 校验 zip 内同样保留 Unix POSIX 0755 外部属性
             with zipfile.ZipFile(zipp, "r") as zf:

@@ -5,31 +5,32 @@ Continuum (PhoneVision Lab) — Portable Desktop Edition
 
 【中文使用说明】
 
-1. 启动方式
+1. 直接打开即用（独立桌面软件窗口，不跳转浏览器）
    - Windows x64：解压整个文件夹后，直接双击 Continuum.exe。
-   - macOS：解压后双击 Continuum.app（或双击“Start Continuum.command”在终端查看启动过程）。
-   - 启动后会自动开启本地服务（默认 http://127.0.0.1:8088；若端口被占用会自动顺延）
-     并打开系统默认浏览器，同时弹出 Continuum 桌面控制窗口。
-   - 关闭控制窗口或点击“停止退出”即可关闭本地服务。
+   - macOS：解压后双击 Continuum.app（首次配置依赖时也可双击“Start Continuum.command”查看终端进度）。
+   - 启动后会直接弹出独立桌面软件窗口（Windows 内嵌系统 Edge WebView2，macOS 内嵌系统 WKWebView），
+     无浏览器地址栏和标签页；关闭主窗口即自动停止本地服务并退出。
+   - 语言偏好、深浅色主题与学习进度会自动持久保存，重启软件不丢失。
+   - 若希望改在系统浏览器中打开，可通过命令行参数启动：Continuum --browser
 
 2. 语言切换（中英文双语）
-   - 在桌面控制窗可直接点击“打开 Continuum（中文）”或“Open in English”。
-   - 在网页顶栏右侧可随时点击「中文 / EN」一键切换全站语言。
+   - 在软件顶栏右侧点击「中文 / EN」即可一键切换全站语言，也可按 Ctrl+K / Cmd+K 在命令面板切换。
 
 3. 首次连接手机摄像头
    1) 让 Android 手机与电脑连接同一个局域网（Wi-Fi）。
    2) 在手机上打开 PhoneVision Lab App，点击“开始推流”，记下屏幕显示的 IP 地址。
-   3) 在浏览器进入「设备管理」或「视觉实验室」，填入手机 IP 与端口 8080，点击连接即可。
+   3) 在 Continuum 左侧进入「设备管理」或「视觉实验室」，填入手机 IP 与端口 8080，点击连接即可。
 
 4. 可选：本地模型训练（TensorFlow）
-   - 为控制便携包体积（约 70 MB），便携版未内置 TensorFlow（约 500 MB）。
+   - 为保持便携包轻巧（约 75 MB），便携版未内置 TensorFlow（约 500 MB）。
    - 若需要在本机训练分类模型，可克隆源码仓库并安装训练依赖：
        pip install -r pc-client/requirements.txt -r pc-client/requirements-train.txt
-     然后运行 python -m web.server 启动完整训练环境。
+     然后运行 python -m web.server 或 python web/launcher.py 启动完整训练环境。
 
 5. 安全边界与数据目录
    - 本地服务默认仅监听 127.0.0.1（本机回环），同一 Wi-Fi 下其他设备无法访问本机服务。
-   - 数据集与导出文件存储在系统用户数据目录（可在控制窗点击“数据与日志”一键打开）：
+   - 站外链接（如「关于」页面底部的 GitHub 仓库地址）会自动调用系统默认浏览器打开。
+   - 数据集与导出文件存储在系统用户数据目录：
      Windows: %LOCALAPPDATA%\PhoneVisionLab
      macOS:   ~/.local/share/PhoneVisionLab (日志位于 ~/Library/Logs/Continuum)
 
@@ -37,28 +38,28 @@ Continuum (PhoneVision Lab) — Portable Desktop Edition
 
 [English Quick Start]
 
-1. Launch
+1. Native Standalone Desktop Window (No External Browser Required)
    - Windows x64: Extract the archive and double-click Continuum.exe.
-   - macOS: Extract and open Continuum.app (or run "Start Continuum.command" for terminal logs).
-   - Continuum starts a local server (default http://127.0.0.1:8088, auto-incrementing if busy),
-     opens your default browser, and displays a compact desktop control window.
-   - Close the control window (or click Stop & Quit) to shut down the local server cleanly.
+   - macOS: Extract and open Continuum.app (or "Start Continuum.command" to watch first-run setup).
+   - Continuum opens directly inside a standalone native desktop window (Edge WebView2 on Windows,
+     WKWebView on macOS) with no browser address bar or tabs. Closing the window cleanly stops the
+     local backend. (Pass --browser if you explicitly prefer your system browser.)
 
 2. Bilingual UI (zh-CN / en-US)
-   - Click "Open in English" in the launcher window, or use the top-right language switcher in the app.
+   - Click the top-right language switcher (中文 / EN) or open the command palette (Ctrl+K / Cmd+K).
 
 3. Connecting Your Phone
    1) Connect your Android phone and computer to the same local Wi-Fi network.
    2) Open the PhoneVision Lab Android app, tap Start Streaming, and note the displayed IP.
-   3) In Continuum, open Devices or Vision Lab, enter the IP and port 8080, and connect.
+   3) Open Devices or Vision Lab in Continuum, enter the IP and port 8080, and connect.
 
 4. Optional Local Model Training
    - TensorFlow (~500 MB) is intentionally omitted from the portable bundle.
    - For local training, clone the repository and install:
        pip install -r pc-client/requirements.txt -r pc-client/requirements-train.txt
-     then launch with: python -m web.server
 
 5. Security & Project Links
-   - The local server binds strictly to 127.0.0.1 (loopback only).
+   - The local backend binds strictly to 127.0.0.1 (loopback only).
+   - External links (such as the GitHub repository link in About) open safely in your system browser.
    - License: MIT (see LICENSE and THIRD_PARTY_NOTICES.md)
    - GitHub:  https://github.com/Sansi-34/phonevision-lab

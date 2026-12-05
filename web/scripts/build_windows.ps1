@@ -205,13 +205,13 @@ Copy-Item -LiteralPath $LicenseFile -Destination (Join-Path $DistApp "LICENSE") 
 Copy-Item -LiteralPath $NoticesFile -Destination (Join-Path $DistApp "THIRD_PARTY_NOTICES.md") -Force
 
 # ------------------------------------------------------------------
-# 9. 冻结版 EXE 端到端真机烟雾测试（验证无缺模块、API 与静态资源全通）
+# 9. 冻结版 EXE 端到端真机烟雾测试（HTTP 全接口 + 原生 WebView2 桌面窗口）
 # ------------------------------------------------------------------
-Write-Host "== 冻结版 EXE 端到端烟雾测试 ==" -ForegroundColor Cyan
+Write-Host "== 冻结版 EXE 端到端烟雾与桌面窗口验收 ==" -ForegroundColor Cyan
 $SmokePy = Join-Path $ScriptDir "smoke_portable.py"
 if (-not (Test-Path -LiteralPath $SmokePy)) { throw "缺少烟雾脚本：$SmokePy" }
-& $Py $SmokePy --version $Version --cwd $DistApp -- $ExePath
-if ($LASTEXITCODE -ne 0) { throw "冻结版 EXE 烟雾测试失败，终止发布打包。" }
+& $Py $SmokePy --version $Version --cwd $DistApp --verify-desktop -- $ExePath
+if ($LASTEXITCODE -ne 0) { throw "冻结版 EXE 烟雾或桌面窗口验收失败，终止发布打包。" }
 
 # ------------------------------------------------------------------
 # 10. 生成带顶层目录 Continuum/ 的 ZIP + SHA-256 + build-info.json
@@ -231,19 +231,20 @@ $HashLine = "$Hash  $(Split-Path -Leaf $ZipPath)"
 Set-Content -Path "$ZipPath.sha256" -Value $HashLine -Encoding ASCII
 
 $BuildInfo = [ordered]@{
-    brand        = "Continuum"
-    app          = $AppSlug
-    engine       = "PhoneVision Lab"
-    version      = $Version
-    platform     = "win-x64"
-    bundle_type  = "self-contained-onedir"
-    built_at     = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
-    sha256       = $Hash
-    entry        = "Continuum/Continuum.exe"
-    dependencies = @("opencv-python", "numpy", "requests", "pillow", "tkinter")
-    excluded     = @("PySide6", "tensorflow")
-    smoke_tested = $true
-    notes        = "Continuum Windows x64 self-contained portable build (no Python installation required)."
+    brand                   = "Continuum"
+    app                     = $AppSlug
+    engine                  = "PhoneVision Lab"
+    version                 = $Version
+    platform                = "win-x64"
+    bundle_type             = "self-contained-desktop-webview2"
+    built_at                = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
+    sha256                  = $Hash
+    entry                   = "Continuum/Continuum.exe"
+    dependencies            = @("pywebview", "opencv-python", "numpy", "requests", "pillow", "tkinter")
+    excluded                = @("PySide6", "tensorflow")
+    smoke_tested            = $true
+    desktop_window_verified = $true
+    notes                   = "Continuum Windows x64 standalone desktop portable build using native Edge WebView2 (no Python installation or external browser required)."
 } | ConvertTo-Json -Depth 4
 Set-Content -Path (Join-Path $Artifacts "$Product.build-info.json") -Value $BuildInfo -Encoding UTF8
 

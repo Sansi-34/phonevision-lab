@@ -1,19 +1,21 @@
 """
-Continuum (PhoneVision Lab Web) — 跨平台便携版启动器（Windows / macOS）。
+Continuum (PhoneVision Lab) — 跨平台独立桌面应用启动器（Windows / macOS）。
 
-职责：在冻结（PyInstaller onedir / macOS .app）与源码两种环境下都能：
-  1. 定位真实的前端静态资源、图标与用户数据目录；
-  2. 在后台线程启动本地 HTTP 服务（默认 127.0.0.1:8088，端口被占用时自动顺延）；
-  3. 服务就绪后自动打开系统默认浏览器；
-  4. 显示极简深色 Continuum 控制窗（支持中/英文打开、复制地址、打开数据目录、停止退出）；
-  5. 支持 --headless / --no-browser / --port / --version，便于终端启动与自动化真机验收。
+职责：在冻结（PyInstaller Windows onedir / macOS .app）与源码两种环境下：
+  1. 在后台线程启动仅监听本机回环的本地 HTTP 引擎（默认 127.0.0.1:8088，占用自动顺延）；
+  2. 直接弹出独立原生桌面应用窗口（Windows 使用系统 Edge WebView2，macOS 使用系统 WKWebView），
+     无浏览器地址栏/标签页，关闭窗口即自动停止本地服务退出；
+  3. 持久保存语言、主题、学习进度等本地状态，站外链接（如 GitHub）自动交由系统默认浏览器打开；
+  4. 若系统缺失 WebView 运行时或显式传入 --browser，自动优雅降级为系统浏览器 + 迷你控制窗；
+  5. 支持 --headless / --verify-desktop / --port / --version，便于自动化端到端验收。
 
-安全边界：便携版默认且强制只监听本机回环地址（127.0.0.1 / localhost），
-避免学生在公共 Wi-Fi 下无意暴露无认证的本地接口。
+安全边界：便携版强制只监听本机回环地址（127.0.0.1 / localhost），
+绝不向局域网其他设备暴露无认证的本地接口。
 """
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import signal
 import subprocess
@@ -29,6 +31,11 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 8088
 AUTO_PORT_SPAN = 20
 ALLOWED_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost"})
+DEFAULT_WINDOW_WIDTH = 1360
+DEFAULT_WINDOW_HEIGHT = 860
+MIN_WINDOW_WIDTH = 1024
+MIN_WINDOW_HEIGHT = 680
+DARK_BG_HEX = "#111214"
 
 
 def is_frozen() -> bool:
@@ -113,6 +120,16 @@ def user_data_root() -> str:
                                 "PhoneVisionLab")
         os.makedirs(base, exist_ok=True)
         return base
+
+
+def webview_storage_dir() -> str:
+    """原生桌面窗口的持久化存储目录（保存语言、主题、学习进度等 localStorage）。"""
+    base = os.path.join(user_data_root(), "webview")
+    try:
+        os.makedirs(base, exist_ok=True)
+    except OSError:
+        return ""
+    return base
 
 
 def log_dir() -> str:
@@ -252,6 +269,16 @@ def _write_log(text: str) -> None:
         pass
 
 
+def _write_ready_file(ready_file: str, content: str) -> None:
+    if not ready_file:
+        return
+    try:
+        with open(ready_file, "w", encoding="utf-8") as fh:
+            fh.write(content)
+    except OSError:
+        pass
+
+
 def _show_error_dialog(title: str, message: str) -> None:
     try:
         import tkinter as tk  # noqa: PLC0415
@@ -261,7 +288,8 @@ def _show_error_dialog(title: str, message: str) -> None:
         messagebox.showerror(title, message)
         root.destroy()
     except Exception:  # noqa: BLE001
-        print(f"{title}: {message}", file=sys.stderr)
+        if sys.stderr is not None:
+            print(f"{title}: {message}", file=sys.stderr)
 
 
 def _ui_fonts() -> tuple[str, str]:
@@ -272,8 +300,116 @@ def _ui_fonts() -> tuple[str, str]:
     return ("Sans", "Monospace")
 
 
-def show_window(handle: ServiceHandle, url: str, version: str) -> int:
-    """显示 Continuum 便携控制窗（Tkinter 标准库实现，兼容 Windows 与 macOS）。"""
+class DesktopBridgeApi:
+    """暴露给原生桌面窗口前端的受限桌面桥接接口。"""
+
+    def open_data_dir(self) -> bool:
+        return open_path_in_os(user_data_root())
+
+    def open_external(self, url: str) -> bool:
+        raw = str(url or "").strip()
+        if not (raw.startswith("https://") or raw.startswith("http://")):
+            return False
+        try:
+            return bool(webbrowser.open(raw))
+        except Exception:  # noqa: BLE001
+            return False
+
+
+def show_desktop_window(
+    open_url: str,
+    version: str,
+    debug: bool = False,
+    ready_file: str = "",
+    verify_and_close: bool = False,
+) -> tuple[bool, int]:
+    """启动原生独立桌面窗口（Windows Edge WebView2 / macOS WKWebView）。
+
+    返回 (launched_ok, exit_code)。若系统缺少原生 WebView 运行时导致无法启动，
+    返回 (False, 1) 由调用方自动降级到浏览器模式。
+    """
+    try:
+        import webview  # noqa: PLC0415
+    except Exception as exc:  # noqa: BLE001
+        _write_log(f"pywebview import failed, fallback to browser mode: {exc}")
+        return (False, 1)
+
+    webview.settings["OPEN_EXTERNAL_LINKS_IN_BROWSER"] = True
+    webview.settings["ALLOW_DOWNLOADS"] = True
+
+    storage = webview_storage_dir()
+    win_icon = (icon_path("ico") if os.name == "nt" else icon_path("png")) or None
+    gui_backend = "edgechromium" if os.name == "nt" else (
+        "cocoa" if sys.platform == "darwin" else None
+    )
+
+    verify_state: dict = {"ok": False, "title": "", "lang": "", "error": ""}
+
+    def _on_start(win) -> None:
+        if not verify_and_close:
+            _write_ready_file(ready_file, open_url)
+            return
+        deadline = time.monotonic() + 18.0
+        while time.monotonic() < deadline:
+            try:
+                title = win.evaluate_js("document.title") or ""
+                has_root = bool(
+                    win.evaluate_js("Boolean(document.getElementById('page-root'))")
+                )
+                if "Continuum" in str(title) and has_root:
+                    verify_state["ok"] = True
+                    verify_state["title"] = str(title)
+                    verify_state["lang"] = str(
+                        win.evaluate_js("document.documentElement.lang") or ""
+                    )
+                    verify_state["url"] = open_url
+                    break
+            except Exception as exc:  # noqa: BLE001
+                verify_state["error"] = str(exc)
+            time.sleep(0.25)
+        _write_ready_file(ready_file, json.dumps(verify_state, ensure_ascii=False))
+        try:
+            win.destroy()
+        except Exception:  # noqa: BLE001
+            pass
+
+    try:
+        window = webview.create_window(
+            APP_DISPLAY_NAME,
+            url=open_url,
+            js_api=DesktopBridgeApi(),
+            width=DEFAULT_WINDOW_WIDTH,
+            height=DEFAULT_WINDOW_HEIGHT,
+            min_size=(MIN_WINDOW_WIDTH, MIN_WINDOW_HEIGHT),
+            resizable=True,
+            confirm_close=False,
+            background_color=DARK_BG_HEX,
+            text_select=True,
+        )
+        _write_log(
+            f"launching native desktop window (gui={gui_backend}, "
+            f"storage={storage}, v={version})"
+        )
+        webview.start(
+            _on_start,
+            window,
+            gui=gui_backend,
+            debug=debug,
+            private_mode=False,
+            storage_path=storage or None,
+            icon=win_icon,
+        )
+    except Exception as exc:  # noqa: BLE001
+        _write_log(f"native desktop window failed, fallback to browser mode: {exc}")
+        return (False, 1)
+
+    if verify_and_close:
+        return (True, 0 if verify_state["ok"] else 1)
+    return (True, 0)
+
+
+def show_browser_control_window(handle: ServiceHandle, url: str, version: str) -> int:
+    """回退模式：系统浏览器 + Continuum 迷你控制窗（仅在 --browser 或无 WebView2 时使用）。"""
     try:
         import tkinter as tk  # noqa: PLC0415
         from tkinter import messagebox  # noqa: PLC0415
@@ -283,7 +419,7 @@ def show_window(handle: ServiceHandle, url: str, version: str) -> int:
 
     ui_font, mono_font = _ui_fonts()
 
-    bg = "#111214"
+    bg = DARK_BG_HEX
     card_bg = "#181A1F"
     border = "#2A2D34"
     fg = "#F3F3F2"
@@ -301,7 +437,6 @@ def show_window(handle: ServiceHandle, url: str, version: str) -> int:
     root.minsize(460, 316)
     root.configure(bg=bg)
 
-    # 窗口图标（Windows 同时设置 ico 与 png，macOS 设置 png）
     ico = icon_path("ico")
     png = icon_path("png")
     if os.name == "nt" and ico:
@@ -321,7 +456,6 @@ def show_window(handle: ServiceHandle, url: str, version: str) -> int:
     outer = tk.Frame(root, bg=bg, padx=22, pady=20)
     outer.pack(fill="both", expand=True)
 
-    # 顶部品牌头 + 运行状态胶囊
     header = tk.Frame(outer, bg=bg)
     header.pack(fill="x")
 
@@ -344,7 +478,6 @@ def show_window(handle: ServiceHandle, url: str, version: str) -> int:
         font=(ui_font, 9, "bold"),
     ).pack()
 
-    # 地址卡片
     card = tk.Frame(outer, bg=card_bg, highlightbackground=border,
                     highlightthickness=1, padx=14, pady=12)
     card.pack(fill="x", pady=(16, 14))
@@ -379,7 +512,7 @@ def show_window(handle: ServiceHandle, url: str, version: str) -> int:
     def _make_btn(parent, text: str, command, primary: bool = False):
         b_bg = accent if primary else btn_bg
         b_fg = accent_fg if primary else fg
-        btn = tk.Button(
+        return tk.Button(
             parent,
             text=text,
             command=command,
@@ -394,26 +527,20 @@ def show_window(handle: ServiceHandle, url: str, version: str) -> int:
             cursor="hand2",
             font=(ui_font, 9, "bold" if primary else "normal"),
         )
-        return btn
 
-    # 主操作行
     primary_row = tk.Frame(outer, bg=bg)
     primary_row.pack(fill="x", pady=(0, 8))
-
     _make_btn(
         primary_row, "打开 Continuum（中文）",
         lambda: webbrowser.open(f"{url}/#/"), primary=True,
     ).pack(side="left", fill="x", expand=True, padx=(0, 6))
-
     _make_btn(
         primary_row, "Open in English",
         lambda: webbrowser.open(f"{url}/?lang=en#/"), primary=False,
     ).pack(side="left", fill="x", expand=True, padx=(6, 0))
 
-    # 次操作行
     secondary_row = tk.Frame(outer, bg=bg)
     secondary_row.pack(fill="x", pady=(0, 14))
-
     _make_btn(secondary_row, "复制地址 / Copy", copy_url).pack(
         side="left", fill="x", expand=True, padx=(0, 6))
     _make_btn(
@@ -425,10 +552,8 @@ def show_window(handle: ServiceHandle, url: str, version: str) -> int:
         lambda: webbrowser.open(f"{url}/#/about"),
     ).pack(side="left", fill="x", expand=True, padx=(6, 0))
 
-    # 底部提示与退出
     footer = tk.Frame(outer, bg=bg)
     footer.pack(fill="x", side="bottom")
-
     tk.Label(
         footer,
         text=(
@@ -447,10 +572,13 @@ def show_window(handle: ServiceHandle, url: str, version: str) -> int:
             root.destroy()
 
     _make_btn(footer, "停止退出", on_close).pack(side="right", anchor="e")
-
     root.protocol("WM_DELETE_WINDOW", on_close)
     root.mainloop()
     return 0
+
+
+# 保持旧名称兼容
+show_window = show_browser_control_window
 
 
 def _wait_until_interrupted(url: str, ready_file: str = "") -> int:
@@ -468,12 +596,7 @@ def _wait_until_interrupted(url: str, ready_file: str = "") -> int:
             except Exception:  # noqa: BLE001
                 pass
 
-    if ready_file:
-        try:
-            with open(ready_file, "w", encoding="utf-8") as fh:
-                fh.write(url)
-        except OSError:
-            pass
+    _write_ready_file(ready_file, url)
     if sys.stdout is not None:
         try:
             print(f"READY_URL={url}", flush=True)
@@ -490,7 +613,7 @@ def _wait_until_interrupted(url: str, ready_file: str = "") -> int:
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="Continuum",
-        description=f"{APP_DISPLAY_NAME} ({APP_SUBTITLE}) 便携启动器",
+        description=f"{APP_DISPLAY_NAME} ({APP_SUBTITLE}) 独立桌面应用启动器",
     )
     parser.add_argument(
         "--version", action="store_true",
@@ -510,19 +633,31 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--lang", choices=("zh", "en"), default="zh",
-        help="初始浏览器界面语言（zh / en）",
+        help="初始界面语言（zh / en）",
+    )
+    parser.add_argument(
+        "--browser", action="store_true",
+        help="使用系统浏览器打开（默认启动独立桌面应用窗口）",
     )
     parser.add_argument(
         "--no-browser", action="store_true",
-        help="启动后不自动打开浏览器",
+        help="配合 --browser 或 --headless 时不自动打开外部浏览器",
     )
     parser.add_argument(
         "--headless", action="store_true",
-        help="无控制窗模式（终端前台运行，Ctrl+C 停止）",
+        help="无窗口后台服务模式（终端前台运行，Ctrl+C 停止）",
+    )
+    parser.add_argument(
+        "--debug", action="store_true",
+        help="在独立桌面窗口内启用开发者工具（排查问题用）",
     )
     parser.add_argument(
         "--ready-file", default="",
-        help="服务就绪后将实际监听 URL 写入该文件（供自动化启动校验）",
+        help="服务或窗口就绪后将地址/校验结果写入该文件（供自动化验收）",
+    )
+    parser.add_argument(
+        "--verify-desktop", action="store_true",
+        help="启动真实原生桌面窗口校验页面渲染完成后自动关闭（自动化真机验收用）",
     )
     return parser.parse_args(argv)
 
@@ -563,7 +698,7 @@ def main(argv: list[str] | None = None) -> int:
     version = app_version()
     if args.version:
         if sys.stdout is not None:
-            print(f"{APP_DISPLAY_NAME} {version} (PhoneVision Lab Web)")
+            print(f"{APP_DISPLAY_NAME} {version} (PhoneVision Lab Desktop)")
         return 0
 
     auto_port = (not args.strict_port) and (args.port != 0)
@@ -571,7 +706,7 @@ def main(argv: list[str] | None = None) -> int:
     if not handle.start():
         message = handle.error or "服务启动失败 / Failed to start service"
         _write_log("start failed: " + message)
-        if args.headless:
+        if args.headless or args.verify_desktop:
             if sys.stderr is not None:
                 print(message, file=sys.stderr)
         else:
@@ -589,29 +724,40 @@ def main(argv: list[str] | None = None) -> int:
             "Local service did not become ready within 10s."
         )
         _write_log(message)
-        if args.headless:
+        if args.headless or args.verify_desktop:
             if sys.stderr is not None:
                 print(message, file=sys.stderr)
         else:
             _show_error_dialog(APP_DISPLAY_NAME, message)
         return 1
 
-    if not args.no_browser and not args.headless:
-        try:
-            webbrowser.open(open_url)
-        except Exception:  # noqa: BLE001 - 打不开浏览器不影响服务运行
-            _write_log("webbrowser.open failed")
-
     try:
         if args.headless:
             return _wait_until_interrupted(base_url, ready_file=args.ready_file)
-        if args.ready_file:
+
+        # 默认模式：直接弹出原生独立桌面窗口（不跳转到外部浏览器）
+        if not args.browser:
+            launched, rc = show_desktop_window(
+                open_url=open_url,
+                version=version,
+                debug=args.debug,
+                ready_file=args.ready_file,
+                verify_and_close=args.verify_desktop,
+            )
+            if launched:
+                return rc
+            if args.verify_desktop:
+                return 1
+            _write_log("falling back to browser + control window mode")
+
+        # 显式 --browser 或缺失原生 WebView 运行时的安全降级模式
+        if not args.no_browser:
             try:
-                with open(args.ready_file, "w", encoding="utf-8") as fh:
-                    fh.write(base_url)
-            except OSError:
-                pass
-        return show_window(handle, base_url, version)
+                webbrowser.open(open_url)
+            except Exception:  # noqa: BLE001
+                _write_log("webbrowser.open failed")
+        _write_ready_file(args.ready_file, base_url)
+        return show_browser_control_window(handle, base_url, version)
     finally:
         handle.stop()
         _write_log("service stopped")

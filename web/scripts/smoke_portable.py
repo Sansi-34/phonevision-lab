@@ -156,11 +156,56 @@ def run_smoke(command: list[str], expected_version: str,
         shutil.rmtree(tmp_data, ignore_errors=True)
 
 
+def run_desktop_window_smoke(command: list[str], cwd: str | None = None,
+                             extra_env: dict[str, str] | None = None,
+                             timeout: float = 30.0) -> dict:
+    """真实启动原生独立桌面窗口（WebView2 / WKWebView），校验 Continuum 主界面渲染。"""
+    tmp_data = tempfile.mkdtemp(prefix="continuum-desktop-smoke-")
+    ready_file = os.path.join(tmp_data, "desktop_verify.json")
+    env = os.environ.copy()
+    env["PVL_DATA_DIR"] = tmp_data
+    if extra_env:
+        env.update(extra_env)
+
+    full_cmd = list(command) + [
+        "--verify-desktop", "--port", "0", "--ready-file", ready_file,
+    ]
+    creationflags = getattr(subprocess, "DETACHED_PROCESS", 0) if os.name == "nt" else 0
+    proc = None
+    try:
+        proc = subprocess.Popen(
+            full_cmd,
+            env=env,
+            cwd=cwd,
+            creationflags=creationflags,
+        )
+        rc = proc.wait(timeout=timeout)
+        if not os.path.isfile(ready_file):
+            raise RuntimeError(f"原生桌面窗口校验未产出结果文件 (rc={rc})")
+        with open(ready_file, encoding="utf-8") as fh:
+            payload = json.loads(fh.read())
+        if rc != 0 or not payload.get("ok"):
+            raise RuntimeError(f"原生桌面窗口校验失败 (rc={rc}): {payload}")
+        return payload
+    finally:
+        if proc is not None and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=6)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+        shutil.rmtree(tmp_data, ignore_errors=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Continuum 便携包端到端烟雾测试")
     parser.add_argument("--version", required=True, help="预期版本号")
     parser.add_argument("--cwd", default="", help="可选：工作目录")
     parser.add_argument("--timeout", type=float, default=25.0, help="就绪等待超时（秒）")
+    parser.add_argument(
+        "--verify-desktop", action="store_true",
+        help="同时真实拉起原生独立桌面窗口校验页面渲染",
+    )
     parser.add_argument("cmd", nargs=argparse.REMAINDER, help="待启动命令（-- 后传入）")
     args = parser.parse_args(argv)
 
@@ -180,6 +225,16 @@ def main(argv: list[str] | None = None) -> int:
         f"SMOKE_OK url={result['ready_url']} "
         f"brand={result['brand']} version={result['version']}"
     )
+    if args.verify_desktop:
+        desktop_res = run_desktop_window_smoke(
+            command=cmd,
+            cwd=args.cwd or None,
+            timeout=max(args.timeout, 30.0),
+        )
+        print(
+            f"DESKTOP_WINDOW_OK title={desktop_res.get('title')} "
+            f"lang={desktop_res.get('lang')}"
+        )
     return 0
 
 

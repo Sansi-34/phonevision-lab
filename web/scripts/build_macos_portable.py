@@ -59,11 +59,13 @@ PC_CLIENT_CORE_FILES = [
 ]
 
 MACOS_REQUIREMENTS_TXT = """\
-# Continuum (PhoneVision Lab Web) — macOS runtime dependencies
+# Continuum (PhoneVision Lab) — macOS standalone desktop runtime dependencies
+# pywebview automatically pulls PyObjC Cocoa/WebKit on macOS for native WKWebView windows.
 opencv-python
 numpy
 requests
 pillow
+pywebview>=5.3
 """
 
 
@@ -192,7 +194,7 @@ if [ ! -x "$VENV_DIR/bin/python3" ] || [ ! -f "$STAMP_FILE" ]; then
     echo "[Continuum] Creating isolated venv using $BASE_PY ..." | tee -a "$LOG_FILE"
     mkdir -p "$(dirname "$VENV_DIR")"
     "$BASE_PY" -m venv "$VENV_DIR" >>"$LOG_FILE" 2>&1
-    echo "[Continuum] Installing runtime packages (opencv, numpy, requests, pillow) ..." | tee -a "$LOG_FILE"
+    echo "[Continuum] Installing runtime packages (pywebview, opencv, numpy, requests, pillow) ..." | tee -a "$LOG_FILE"
     if ! "$VENV_DIR/bin/pip" install --disable-pip-version-check --upgrade pip >>"$LOG_FILE" 2>&1; then
         echo "[Continuum] pip upgrade skipped, continuing with bundled pip." >>"$LOG_FILE"
     fi
@@ -393,7 +395,7 @@ def build_macos_portable(out_dir: str = _ARTIFACTS_MACOS) -> dict:
         "engine": "PhoneVision Lab",
         "version": version,
         "platform": "macos-universal",
-        "bundle_type": "universal-bootstrap-app",
+        "bundle_type": "universal-bootstrap-desktop-wkwebview",
         "requires_python3_on_first_run": True,
         "built_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "built_on_os": platform.system().lower(),
@@ -412,8 +414,8 @@ def build_macos_portable(out_dir: str = _ARTIFACTS_MACOS) -> dict:
             },
         },
         "notes": (
-            "Universal macOS .app portable bootstrap bundle (Apple Silicon + Intel). "
-            "Includes full Continuum bilingual UI, Python backend, and AppIcon.icns. "
+            "Universal macOS .app portable desktop bundle (Apple Silicon + Intel) opening inside "
+            "a native macOS WKWebView window via pywebview (no external browser required). "
             "For a zero-Python frozen macOS binary, run web/scripts/build_macos.sh on macOS "
             "or trigger .github/workflows/continuum-portable.yml."
         ),
