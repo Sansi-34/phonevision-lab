@@ -147,15 +147,13 @@ jobs:
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
         with:
-          gradle-home-cache-excludes: |
-            caches/transforms-3
-            caches/transforms-4
-            caches/jars-9
+          # Gradle 8.7 + dependency verification 在缓存恢复后易出现元数据损坏；
+          # 禁用缓存保证每次 CI 均为确定性干净构建（耗时约 2 分钟）。
+          cache-disabled: true
 
       - name: Build (lint, unit test, debug + unsigned release APK, unsigned AAB)
         working-directory: android
         run: |
-          rm -rf ~/.gradle/caches/transforms-*
           chmod +x gradlew
           ./gradlew lintDebug testDebugUnitTest assembleDebug assembleRelease bundleRelease --no-daemon
 
