@@ -6,6 +6,7 @@ import java.io.InputStreamReader
 import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.Collections
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.RejectedExecutionException
@@ -53,7 +54,9 @@ class DeviceAdapter(
     /** 已发送命令缓存：requestId -> 命令，用于去重。 */
     private val sentCommands = ConcurrentHashMap<String, ControlProtocol.Command>()
     private val generation = AtomicLong(0)
-    private val activeConnections = ConcurrentHashMap.newKeySet<HttpURLConnection>()
+    // API 21 兼容：ConcurrentHashMap.newKeySet() 需要 API 24+，改用 Collections.newSetFromMap
+    private val activeConnections: MutableSet<HttpURLConnection> =
+        Collections.newSetFromMap(ConcurrentHashMap())
     private val executor = ThreadPoolExecutor(
         1, 1, 0, TimeUnit.MILLISECONDS, ArrayBlockingQueue<Runnable>(16),
         { task -> Thread(task, "device-adapter").apply { isDaemon = true } },

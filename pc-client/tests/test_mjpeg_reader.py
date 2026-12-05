@@ -99,6 +99,9 @@ class MjpegReaderOfflineTest(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        if not os.path.exists(SAMPLE_PATH):
+            cls.sample_chunks = None
+            return
         with open(SAMPLE_PATH, "rb") as f:
             data = f.read()
         cls.sample_chunks = [
