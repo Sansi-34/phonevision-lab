@@ -1,10 +1,10 @@
 /**
- * RePhone AI — 视觉实验室 IDE (#/lab) · Phase 3.1 精修与工程加固版
+ * Continuum — 视觉实验室 IDE (#/lab) · Phase 3.1 精修与工程加固版
  *
  * 视觉与产品精修：
  *   - 中央画布绝对视觉优先：默认收起底部日志面板（保留 30px 实时状态条与最新日志预览），
  *     默认左侧 224px / 右侧 268px，并随窗口缩放自动保护中央画布最小宽度；
- *   - RePhone AI 光学取景空状态：极简取景角标 + 手机(:8080) → 本地 OpenCV 链路示意；
+ *   - Continuum 光学取景空状态：极简取景角标 + 手机(:8080) → 本地 OpenCV 链路示意；
  *   - 本地示例图与真实手机流三重清晰区分，绝不伪造目标检测框或端侧推理数据；
  *   - 拖拽使用 requestAnimationFrame 零卡顿，支持异常尺寸自动恢复与一键重置默认布局。
  *
@@ -206,7 +206,7 @@
                   '<div class="lab-grid-overlay" aria-hidden="true"></div>' +
                 "</div>" +
 
-                // RePhone AI 精密光学取景空状态
+                // Continuum 精密光学取景空状态
                 '<div class="lab-standby" id="lab-standby">' +
                   '<div class="lab-standby__diagram" aria-hidden="true">' +
                     '<div class="lab-standby__node">' + ico("smartphone", 20) + "<span>Android</span></div>" +
@@ -1444,7 +1444,7 @@
       snapshotBtn.addEventListener("click", function () {
         var link = document.createElement("a");
         link.href = "/api/vision/snapshot?t=" + Date.now();
-        link.download = "rephone-snapshot-" + new Date().toISOString().replace(/[:.]/g, "-") + ".jpg";
+        link.download = "continuum-snapshot-" + new Date().toISOString().replace(/[:.]/g, "-") + ".jpg";
         document.body.appendChild(link);
         link.click();
         link.remove();

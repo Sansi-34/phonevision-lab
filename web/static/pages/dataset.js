@@ -1,5 +1,5 @@
 /**
- * RePhone AI — 数据集工作区（Phase 4：Apple Photos × Lightroom × Linear 三栏架构）
+ * Continuum — 数据集工作区（Phase 4：Apple Photos × Lightroom × Linear 三栏架构）
  *
  * 布局结构：
  *   - 上下文工作流衔接条（设备连接 → 视觉实验 → 数据集采集 → 模型训练… + 第 4 课原理参考）

@@ -1,5 +1,5 @@
 /**
- * RePhone AI — Frontend Workbench Core (Phase 3.1 Refined)
+ * Continuum — Frontend Workbench Core (Phase 3.1 Refined)
  * API Client · Race-Safe Hash Router · Theme System · Brand Hardware Blueprints ·
  * Command Palette (Ctrl+K) · Safe Keyboard Shortcuts · Context Menu · Shared Logs
  *
@@ -171,7 +171,7 @@
   }
 
   /**
-   * RePhone AI 独立品牌视觉资产：精密硬件工程线框 SVG（无发光、无渐变、纯工程语义）
+   * Continuum 独立品牌视觉资产：精密硬件工程线框 SVG（无发光、无渐变、纯工程语义）
    * kind: "phone" | "esp32" | "simulated" | "host"
    * tone: "online" | "warn" | "error" | "idle"
    */
@@ -572,7 +572,7 @@
         return;
       }
       if (typeof result === "function") currentCleanup = result;
-      document.title = "RePhone AI · " + routeMeta(route.name).title;
+      document.title = "Continuum · " + routeMeta(route.name).title;
       if (window.PVL_REVEAL) window.PVL_REVEAL.scan(root);
     } catch (error) {
       if (mySeq !== renderSeq) return;
@@ -1053,7 +1053,7 @@
       render();
     });
 
-    appendLog("info", "system", "RePhone AI 工作台已就绪（127.0.0.1 本地回环）");
+    appendLog("info", "system", "Continuum 工作台已就绪（127.0.0.1 本地回环）");
     pollGlobalStatus();
     statusPollTimer = setInterval(pollGlobalStatus, 3000);
     render();

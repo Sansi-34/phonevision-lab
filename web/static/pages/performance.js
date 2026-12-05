@@ -1,5 +1,5 @@
 /**
- * RePhone AI — 性能分析工作台（Phase 4：Apple Instruments 风格）
+ * Continuum — 性能分析工作台（Phase 4：Apple Instruments 风格）
  *
  * 布局结构：
  *   - 上下文工作流衔接条（+ 第 8 课原理参考）

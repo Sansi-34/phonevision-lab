@@ -1,5 +1,5 @@
 /* =============================================================================
- * RePhone AI — Phase 3.1 Refined Core Workbench Pages
+ * Continuum — Phase 3.1 Refined Core Workbench Pages
  *   1. Workbench (#/)                — Edge AI experiment entry + real pipeline rail
  *   2. Device Management (#/devices) — Hardware-centric Master-Detail studio
  *   3. Vision Lab IDE (#/lab)        — Canvas-first resizable professional IDE
@@ -172,7 +172,7 @@
 .wb-header__sep { color: var(--border-strong); }
 .wb-header__actions { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
 
-/* RePhone AI Brand Signature: Quiet 7-Stage Edge Pipeline Rail (Zero Heavy Cards) */
+/* Continuum Brand Signature: Quiet 7-Stage Edge Pipeline Rail (Zero Heavy Cards) */
 .wb-pipeline-wrap {
   padding: 12px var(--space-6);
   border-bottom: 1px solid var(--border);
@@ -840,7 +840,7 @@
   border-radius: 50%;
 }
 
-/* RePhone AI Optical Viewfinder Empty State (Precision Brand Asset) */
+/* Continuum Optical Viewfinder Empty State (Precision Brand Asset) */
 .lab-standby {
   width: min(460px, 100%);
   padding: 26px 28px;
@@ -1070,7 +1070,7 @@
 
 
 /* =============================================================================
- * Phase 4 — 完整实验工作流专用布局体系（Apple × Linear × Edge AI Studio）
+ * Phase 4 — 完整实验工作流专用布局体系（Apple × Linear × Edge Studio）
  * 共享上下文工作流条 · 数据集三栏画廊 · 模型训练三区 · Xcode 端侧部署 ·
  * 软硬件协同四态工作台 · Apple Instruments 性能分析工作台
  * ========================================================================== */
@@ -2036,7 +2036,7 @@
   gap: 4px;
 }
 
-/* ---------- 4. 硬件联动 (RePhone AI 软硬件协同工作台) ---------- */
+/* ---------- 4. 硬件联动 (Continuum 软硬件协同工作台) ---------- */
 .hw-sim-strip {
   flex: none;
   display: flex;

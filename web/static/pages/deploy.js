@@ -1,5 +1,5 @@
 /**
- * RePhone AI — 端侧部署与推理（Phase 4：Apple Xcode 设备与模型生命周期风格）
+ * Continuum — 端侧部署与推理（Phase 4：Apple Xcode 设备与模型生命周期风格）
  *
  * 核心原则（诚实边界）：
  *   - 建立清晰的 6 阶段生命周期，严格区分：
@@ -321,7 +321,7 @@
           {
             idx: "3",
             done: false,
-            title: "在旧手机打开 RePhone / PhoneVision Lab App 的“本机 AI 推理”",
+            title: "在旧手机打开 Continuum / PhoneVision Lab App 的“本机 AI 推理”",
             body: "进入手机端本机推理界面，确认已授予相机权限。",
           },
           {

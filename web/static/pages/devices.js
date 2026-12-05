@@ -1,5 +1,5 @@
 /**
- * RePhone AI — 设备管理 (#/devices) · Phase 3.1 精修版
+ * Continuum — 设备管理 (#/devices) · Phase 3.1 精修版
  *
  * 围绕“旧手机”作为核心边缘计算对象构建 Master-Detail 工作台：
  *   - 明确区分六类真实状态：真实手机 / 本地计算主机 / 真实 ESP32 控制器 /

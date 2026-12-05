@@ -1,5 +1,5 @@
 /**
- * RePhone AI — 学习进度、使用帮助、关于与能力清单（Phase 4 统一参考文档体系）
+ * Continuum — 学习进度、使用帮助、关于与能力清单（Phase 4 统一参考文档体系）
  *
  * 诚实原则：
  *   - 进度只保存在本机浏览器 localStorage，无账号、无云同步、无遥测；
@@ -182,7 +182,7 @@
         '<div class="doc-page">' +
           '<section class="page-head">' +
             '<div class="page-head__row">' +
-              "<div><h1>关于 RePhone AI 与能力清单</h1>" +
+              "<div><h1>关于 Continuum 与能力清单</h1>" +
               '<p class="page-lede">如实声明平台每一项模块的当前状态与工程边界，绝不将未实现或未验证能力包装为已就绪。</p></div>' +
               '<a class="btn btn-secondary btn-sm" href="/welcome.html">项目概览页 ↗</a>' +
             "</div>" +
@@ -214,7 +214,7 @@
             '<div class="doc-section__head"><span class="doc-section__title">' + ico("server", 14) + " 运行环境与架构关系</span></div>" +
             '<div class="doc-surface doc-surface--padded">' +
               '<div class="dev-param-list">' +
-                '<div class="dev-param-row"><span class="dev-param-row__k">产品名称与底层引擎</span><span class="dev-param-row__v">RePhone AI · Edge AI Studio（PhoneVision Lab 引擎）</span></div>' +
+                '<div class="dev-param-row"><span class="dev-param-row__k">产品名称与底层引擎</span><span class="dev-param-row__v">Continuum · Edge Studio（PhoneVision Lab 引擎）</span></div>' +
                 '<div class="dev-param-row"><span class="dev-param-row__k">服务地址与隐私策略</span><span class="dev-param-row__v">127.0.0.1 纯本地 · 无账号 · 无云端 · 无外部 CDN</span></div>' +
                 '<div class="dev-param-row"><span class="dev-param-row__k">训练依赖状态</span><span class="dev-param-row__v">' + (env && env.ready ? ("TensorFlow " + esc(env.tensorflow_version || "已就绪")) : "未安装（requirements-train.txt）") + "</span></div>" +
                 '<div class="dev-param-row"><span class="dev-param-row__k">本地持久化</span><span class="dev-param-row__v">浏览器 localStorage + %LOCALAPPDATA%\\PhoneVisionLab</span></div>' +

@@ -1,5 +1,5 @@
 /**
- * RePhone AI — 工作台 (#/) · Phase 3.1 精修版
+ * Continuum — 工作台 (#/) · Phase 3.1 精修版
  *
  * 边缘 AI 实验入口：
  *   - 顶部紧凑指挥条 + 自然融入的 7 阶段软硬件闭环路径条（基于真实后端状态，绝不虚构进度、不锁死顺序）；
@@ -65,7 +65,7 @@
             "</div>" +
           "</header>" +
 
-          // ---- RePhone AI 边缘闭环路径条（真实状态驱动，非大卡片） ---- //
+          // ---- Continuum 边缘闭环路径条（真实状态驱动，非大卡片） ---- //
           '<section class="wb-pipeline-wrap" aria-label="边缘视觉实验路径">' +
             '<nav class="wb-pipeline-rail" id="wb-pipeline-rail" aria-label="实验环节导航"></nav>' +
             '<div class="wb-next-strip" id="wb-next-strip">' +

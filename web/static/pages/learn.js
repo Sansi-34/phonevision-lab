@@ -1,5 +1,5 @@
 /**
- * RePhone AI — 学习中心、课程详情与开源学习路线（Phase 4 统一文档体系）
+ * Continuum — 学习中心、课程详情与开源学习路线（Phase 4 统一文档体系）
  *
  * 课程数据来自 courses.js，开源路线来自 open-source.js，纯离线可阅读。
  * 与实验工作台双向衔接：每个核心实验页顶部都有直达对应课程的“原理参考”链接，
@@ -256,7 +256,7 @@
         '<div class="doc-page"><div class="source-guide">' +
           '<header class="route-intro">' +
             "<div><h2>沿着开源代码，走通完整边缘视觉项目</h2><p>对应 OpenCV、scikit-learn、TensorFlow、TFLite 与 ESP-IDF 上游文档，每站包含概念重点、源码入口、练习任务与排错清单。</p></div>" +
-            '<div class="route-scope"><strong>5 站主线 · 1 条选学支线</strong><span>与 RePhone AI 工作台逐站映射</span></div>' +
+            '<div class="route-scope"><strong>5 站主线 · 1 条选学支线</strong><span>与 Continuum 工作台逐站映射</span></div>' +
           "</header>" +
 
           '<div class="source-guide-layout">' +
