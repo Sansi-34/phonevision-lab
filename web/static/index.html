@@ -4,7 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>RePhone AI · 边缘 AI 开发工作台</title>
-<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Crect width='24' height='24' rx='6' fill='%23171717'/%3E%3Crect x='7' y='4.2' width='10' height='15.6' rx='2.2' fill='none' stroke='%23FFFFFF' stroke-width='1.6'/%3E%3Ccircle cx='12' cy='10.6' r='2.1' fill='none' stroke='%23FFFFFF' stroke-width='1.5'/%3E%3Cline x1='10.5' y1='16.8' x2='13.5' y2='16.8' stroke='%23FFFFFF' stroke-width='1.5' stroke-linecap='round'/%3E%3C/svg%3E">
+<link rel="icon" type="image/svg+xml" href="/icon.svg">
 <meta name="description" content="RePhone AI（PhoneVision Lab 边缘计算引擎）边缘 AI 开发与实验平台：旧手机视觉传感器接入、实时图像处理、数据集采集、轻量模型训练、离线端侧推理与性能分析。">
 <script>
   // 首帧主题初始化，避免浅/深色闪烁
@@ -44,10 +44,19 @@
     <div class="rp-sidebar__top">
       <a class="rp-brand" href="#/" title="RePhone AI 工作台">
         <span class="rp-brand__mark" aria-hidden="true">
-          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="6" y="2.5" width="12" height="19" rx="2.5"></rect>
-            <circle cx="12" cy="9.5" r="2.75"></circle>
-            <path d="M10.5 17.5h3"></path>
+          <svg width="18" height="18" viewBox="18 8 64 84" fill="none">
+            <defs>
+              <mask id="rp-brand-cut">
+                <rect x="0" y="0" width="100" height="100" fill="white"></rect>
+                <path d="M 67 24.5 C 67 31.2, 64.8 35.4, 59.2 40.9 L 40.8 59.1 C 35.2 64.6, 33 68.8, 33 75.5" fill="none" stroke="black" stroke-width="11.5" stroke-linecap="butt"></path>
+              </mask>
+            </defs>
+            <g mask="url(#rp-brand-cut)">
+              <path d="M 57.1 42.9 A 10 10 0 1 0 42.9 42.9 L 57.1 57.1 A 10 10 0 1 1 42.9 57.1" stroke="currentColor" stroke-width="6.2" stroke-linecap="butt" stroke-linejoin="round"></path>
+              <path d="M 33 67.5 L 33 24.5 A 7.5 7.5 0 0 1 40.5 17 L 59.5 17 A 7.5 7.5 0 0 1 67 24.5" stroke="currentColor" stroke-width="6.2" stroke-linecap="butt" stroke-linejoin="round"></path>
+              <path d="M 67 32.5 L 67 75.5 A 7.5 7.5 0 0 1 59.5 83 L 40.5 83 A 7.5 7.5 0 0 1 33 75.5" stroke="currentColor" stroke-width="6.2" stroke-linecap="butt" stroke-linejoin="round"></path>
+            </g>
+            <path d="M 67 24.0 C 67 31.2, 64.8 35.4, 59.2 40.9 L 40.8 59.1 C 35.2 64.6, 33 68.8, 33 76.0" stroke="currentColor" stroke-width="6.2" stroke-linecap="round"></path>
           </svg>
         </span>
         <span class="rp-brand__meta">
