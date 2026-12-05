@@ -1,6 +1,6 @@
 /**
- * Continuum — Frontend Workbench Core (Phase 3.1 Refined)
- * API Client · Race-Safe Hash Router · Theme System · Brand Hardware Blueprints ·
+ * Continuum — Frontend Workbench Core (Phase 3.1 Refined + Full Bilingual I18N)
+ * API Client · Race-Safe Hash Router · Theme & Language System · Brand Hardware Blueprints ·
  * Command Palette (Ctrl+K) · Safe Keyboard Shortcuts · Context Menu · Shared Logs
  *
  * Zero-build Vanilla JS: no ES module import/export, direct <script> load.
@@ -8,6 +8,43 @@
  */
 (function () {
   "use strict";
+
+  // ===================================================================
+  // I18N Bridge (Safe fallback when i18n.js is absent in stub runs)
+  // ===================================================================
+
+  const I18N = window.PVL_I18N || {
+    PROJECT_META: {
+      brand: "Continuum",
+      tagline: "Edge Studio",
+      engine: "PhoneVision Lab",
+      version: "0.1.0-alpha.1",
+      releaseStage: "pre-release",
+      license: "MIT License",
+      author: "Sansi-34",
+      repository: "https://github.com/Sansi-34/phonevision-lab",
+      issues: "https://github.com/Sansi-34/phonevision-lab/issues",
+      copyrightYear: "2026",
+    },
+    normalizeLang: function (raw) { return String(raw || "").toLowerCase().indexOf("en") === 0 ? "en-US" : "zh-CN"; },
+    detectUrlLang: function () { return ""; },
+    getLang: function () { return "zh-CN"; },
+    isEn: function () { return false; },
+    setLangInternal: function (next) { return next || "zh-CN"; },
+    t: function (key) { return key; },
+    bi: function (zh) { return zh; },
+    trVisionMode: function (_id, zh) { return zh; },
+    trVisionParam: function (_k, zh) { return zh; },
+    trVisionHint: function (_id, zh) { return zh; },
+    trDeviceState: function (_s, zh) { return zh; },
+    translateBackend: function (text) { return text || ""; },
+    applyStaticDom: function () {},
+  };
+
+  function t(key, vars) { return I18N.t(key, vars); }
+  function bi(zh, en) { return I18N.bi(zh, en); }
+  function isEn() { return I18N.isEn(); }
+  function getLang() { return I18N.getLang(); }
 
   // ===================================================================
   // API Client
@@ -27,14 +64,14 @@
     try {
       response = await fetch(path, init);
     } catch (networkError) {
-      const error = new Error("无法连接本地服务：请确认 web 服务正在运行");
+      const error = new Error(t("err.network"));
       error.code = "network_error";
       error.cause = networkError;
       throw error;
     }
     const contentType = response.headers.get("Content-Type") || "";
     if (!contentType.includes("application/json")) {
-      const error = new Error("服务返回了非预期内容（" + (contentType || "未知类型") + "）");
+      const error = new Error(t("err.badContentType", { type: contentType || t("err.unknownType") }));
       error.code = "bad_response";
       throw error;
     }
@@ -42,13 +79,13 @@
     try {
       payload = await response.json();
     } catch (parseError) {
-      const error = new Error("服务响应解析失败");
+      const error = new Error(t("err.parseFailed"));
       error.code = "bad_response";
       throw error;
     }
     if (!payload || payload.ok !== true) {
       const info = (payload && payload.error) || {};
-      const error = new Error(info.message || "请求失败");
+      const error = new Error(I18N.translateBackend(info.message) || t("err.requestFailed"));
       error.code = info.code || "unknown";
       throw error;
     }
@@ -65,7 +102,7 @@
     return {
       leftCollapsed: false,
       rightCollapsed: false,
-      bottomCollapsed: true, // Phase 3.1: default collapsed to maximize canvas priority
+      bottomCollapsed: true,
       leftWidth: 224,
       rightWidth: 268,
       bottomHeight: 136,
@@ -94,6 +131,7 @@
       const parsed = JSON.parse(raw);
       const merged = Object.assign(defaultStore(), parsed);
       merged.labLayout = Object.assign(defaultLabLayout(), parsed.labLayout || {});
+      merged.language = I18N.normalizeLang(merged.language);
       return merged;
     } catch (error) {
       return defaultStore();
@@ -109,6 +147,13 @@
   }
 
   const store = loadStore();
+  // 如果 URL 显式携带 ?lang=en 或 ?lang=zh，优先采用并持久化
+  const initialUrlLang = I18N.detectUrlLang();
+  if (initialUrlLang) {
+    store.language = initialUrlLang;
+    saveStore();
+  }
+  I18N.setLangInternal(store.language);
 
   // ===================================================================
   // Unified Lucide-Style Linear Icons & Brand Hardware Blueprints
@@ -160,6 +205,8 @@
     lightbulb: '<path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-4 12.74V16h8v-1.26A7 7 0 0 0 12 2Z"/>',
     stopSquare: '<rect x="6" y="6" width="12" height="12" rx="1.5"/>',
     packageBox: '<path d="M12 2 3 7v10l9 5 9-5V7l-9-5Z"/><path d="M12 22V12"/><path d="m3 7 9 5 9-5"/>',
+    globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a14 14 0 0 1 0 18 14 14 0 0 1 0-18Z"/>',
+    github: '<path d="M15 22v-4a4.8 4.8 0 0 0-1-3.5c3 0 6-2 6-5.5.08-1.25-.27-2.48-1-3.5.28-1.15.28-2.35 0-3.5 0 0-1 0-3 1.5-2.64-.5-5.36-.5-8 0C6 2 5 2 5 2c-.3 1.15-.3 2.35 0 3.5A5.4 5.4 0 0 0 4 9c0 3.5 3 5.5 6 5.5-.39.49-.68 1.05-.85 1.65-.17.6-.22 1.23-.15 1.85v4"/><path d="M9 18c-4.51 2-5-2-7-2"/>',
   };
 
   function icon(name, size) {
@@ -170,11 +217,6 @@
       'stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' + body + "</svg>";
   }
 
-  /**
-   * Continuum 独立品牌视觉资产：精密硬件工程线框 SVG（无发光、无渐变、纯工程语义）
-   * kind: "phone" | "esp32" | "simulated" | "host"
-   * tone: "online" | "warn" | "error" | "idle"
-   */
   function blueprint(kind, tone) {
     const dotColor = tone === "online" ? "var(--status-green-dot)"
       : (tone === "warn" ? "var(--status-amber-dot)"
@@ -242,8 +284,8 @@
 
   function metricValue(value, unit, unavailableText) {
     if (value === null || value === undefined || value === "") {
-      return '<span class="metric-unavailable" title="该项尚未采集到真实数据">— ' +
-        escapeHtml(unavailableText || "未采集") + "</span>";
+      return '<span class="metric-unavailable" title="' + escapeHtml(t("metric.unavailableTitle")) + '">— ' +
+        escapeHtml(unavailableText || t("metric.unavailable")) + "</span>";
     }
     const text = typeof value === "number" ? value.toFixed(value % 1 === 0 ? 0 : 2) : value;
     return '<span class="metric-value">' + escapeHtml(text) +
@@ -266,11 +308,11 @@
 
   function copyText(text, okMessage) {
     if (!text) {
-      toast("没有可复制的内容", "warning");
+      toast(t("copy.empty"), "warning");
       return;
     }
-    const done = function () { toast(okMessage || "已复制到剪贴板", "success"); };
-    const failed = function () { toast("无法自动复制，请手动选择", "warning"); };
+    const done = function () { toast(okMessage || t("copy.done"), "success"); };
+    const failed = function () { toast(t("copy.failed"), "warning"); };
     if (navigator.clipboard && navigator.clipboard.writeText) {
       navigator.clipboard.writeText(text).then(done, failed);
       return;
@@ -305,21 +347,52 @@
 
   function describeError(error) {
     const code = error && error.code ? error.code : "unknown";
-    const hints = {
-      not_connected: "请先在设备管理或视觉实验室中连接手机。",
-      no_frame: "请确认手机 App 已点击“开始推流”，并与电脑处于同一局域网。",
-      no_dataset: "请先在数据集工作区创建或打开数据集。",
-      no_split: "请先在数据集工作区执行数据体检并按批次划分。",
-      train_env_unavailable: "请按提示安装可选训练依赖（requirements-train.txt）。",
-      busy: "请等待当前后台任务结束，或先取消。",
-      device_error: "请核对设备局域网 IP、端口及网络连通性。",
-      network_error: "请确认本机 Web 服务正在运行（127.0.0.1）。",
-    };
+    const hintKey = "err.hint." + code;
+    const hint = t(hintKey);
     return {
       code: code,
-      message: (error && error.message) || "未知错误",
-      hint: hints[code] || "",
+      message: I18N.translateBackend((error && error.message) || "") || t("err.unknown"),
+      hint: hint !== hintKey ? hint : "",
     };
+  }
+
+  // ===================================================================
+  // Localized Data Accessors (Never mutating original PVL_COURSES)
+  // ===================================================================
+
+  function getLocalizedCourse(id) {
+    const base = (window.PVL_COURSES && window.PVL_COURSES[id]) || null;
+    if (!base) return null;
+    if (!isEn()) return base;
+    const en = window.PVL_COURSES_EN && window.PVL_COURSES_EN[id];
+    if (!en) return base;
+    return Object.assign({}, base, en, {
+      demo: Object.assign({}, base.demo || {}, en.demo || {}),
+    });
+  }
+
+  function getLocalizedCourses() {
+    const base = window.PVL_COURSES || {};
+    if (!isEn() || !window.PVL_COURSES_EN) return base;
+    const out = {};
+    Object.keys(base).forEach(function (id) {
+      out[id] = getLocalizedCourse(id);
+    });
+    return out;
+  }
+
+  function getLocalizedOpenSource() {
+    if (isEn() && Array.isArray(window.PVL_OPEN_SOURCE_EN) && window.PVL_OPEN_SOURCE_EN.length) {
+      return window.PVL_OPEN_SOURCE_EN;
+    }
+    return window.PVL_OPEN_SOURCE || [];
+  }
+
+  function getLocalizedSourceGuides() {
+    if (isEn() && window.PVL_SOURCE_GUIDES_EN) {
+      return window.PVL_SOURCE_GUIDES_EN;
+    }
+    return (typeof PVL_SOURCE_GUIDES !== "undefined" ? PVL_SOURCE_GUIDES : (window.PVL_SOURCE_GUIDES || {}));
   }
 
   // ===================================================================
@@ -362,7 +435,7 @@
   }
 
   // ===================================================================
-  // Theme Management (Light / Dark)
+  // Theme & Language Management
   // ===================================================================
 
   function getTheme() {
@@ -388,7 +461,36 @@
   function toggleTheme() {
     const next = getTheme() === "dark" ? "light" : "dark";
     applyTheme(next, true);
-    toast(next === "dark" ? "已切换至深色主题" : "已切换至浅色主题", "info");
+    toast(next === "dark" ? t("theme.toDark") : t("theme.toLight"), "info");
+  }
+
+  function setLang(next, options) {
+    const opts = options || {};
+    const normalized = I18N.setLangInternal(next);
+    store.language = normalized;
+    saveStore();
+    I18N.applyStaticDom();
+    renderGlobalDeviceIndicators();
+    renderTrainPill();
+    if (currentPage) {
+      applyTopbar(currentPage);
+      document.title = "Continuum · " + routeMeta(currentPage).title;
+    }
+    if (cmdkOpen) {
+      const input = document.getElementById("cmdk-input");
+      renderCmdkList(input ? input.value : "");
+    }
+    document.dispatchEvent(new CustomEvent("pvl:lang-change", { detail: normalized }));
+    if (!opts.silent) {
+      toast(normalized === "en-US" ? t("lang.toEn") : t("lang.toZh"), "info");
+    }
+    if (!opts.skipRender && currentPage) {
+      render();
+    }
+  }
+
+  function toggleLang() {
+    setLang(isEn() ? "zh-CN" : "en-US");
   }
 
   // ===================================================================
@@ -442,31 +544,30 @@
   // ===================================================================
 
   const routes = [
-    { path: "/", page: "home", title: "工作台", layout: "workbench", context: "" },
-    { path: "/devices", page: "devices", title: "设备管理", layout: "ide", context: "边缘终端与运行环境" },
-    { path: "/lab", page: "lab", title: "视觉实验室", layout: "ide", context: "实时帧流与 OpenCV 处理管线" },
-    { path: "/dataset", page: "dataset", title: "数据集工作区", layout: "ide", context: "资源管理 · 采集 · 体检 · 按批次划分" },
-    { path: "/train", page: "train", title: "模型训练", layout: "ide", context: "MobileNetV3Small · 本地计算主机后台训练" },
-    { path: "/deploy", page: "deploy", title: "手机部署与推理", layout: "workbench", context: "TFLite 生命周期 · 离线端侧部署" },
-    { path: "/hardware", page: "hardware", title: "硬件联动", layout: "ide", context: "软硬件协同 · ESP32 四态回执" },
-    { path: "/performance", page: "performance", title: "性能分析", layout: "ide", context: "实测传输采样 · 三域性能边界" },
-    { path: "/learn", page: "learn", title: "学习中心", layout: "document", context: "8 课边缘视觉 AI 全流程" },
-    { path: "/learn/:id", page: "lesson", title: "课程详情", layout: "document", context: "理论与实践对照" },
-    { path: "/opensource", page: "opensource", title: "开源学习路线", layout: "document", context: "上游项目源码研读" },
-    { path: "/progress", page: "progress", title: "学习进度", layout: "document", context: "本机浏览器存储" },
-    { path: "/help", page: "help", title: "使用帮助", layout: "document", context: "上手步骤与排查指南" },
-    { path: "/about", page: "about", title: "关于与能力清单", layout: "document", context: "真实能力状态与边界" },
+    { path: "/", page: "home", layout: "workbench" },
+    { path: "/devices", page: "devices", layout: "ide" },
+    { path: "/lab", page: "lab", layout: "ide" },
+    { path: "/dataset", page: "dataset", layout: "ide" },
+    { path: "/train", page: "train", layout: "ide" },
+    { path: "/deploy", page: "deploy", layout: "workbench" },
+    { path: "/hardware", page: "hardware", layout: "ide" },
+    { path: "/performance", page: "performance", layout: "ide" },
+    { path: "/learn", page: "learn", layout: "document" },
+    { path: "/learn/:id", page: "lesson", layout: "document" },
+    { path: "/opensource", page: "opensource", layout: "document" },
+    { path: "/progress", page: "progress", layout: "document" },
+    { path: "/help", page: "help", layout: "document" },
+    { path: "/about", page: "about", layout: "document" },
   ];
 
-  // 实验工作流上下文导航条（自然衔接 7 阶段 + 上下文课程直达，不强制线性操作）
   const WORKFLOW_STAGES = [
-    { id: "devices", label: "设备连接", href: "#/devices", lesson: "c2", lessonLabel: "第 2 课" },
-    { id: "lab", label: "视觉实验", href: "#/lab", lesson: "c3", lessonLabel: "第 3 课" },
-    { id: "dataset", label: "数据集采集", href: "#/dataset", lesson: "c4", lessonLabel: "第 4 课" },
-    { id: "train", label: "模型训练", href: "#/train", lesson: "c5", lessonLabel: "第 5 课" },
-    { id: "deploy", label: "端侧部署", href: "#/deploy", lesson: "c6", lessonLabel: "第 6 课" },
-    { id: "hardware", label: "硬件联动", href: "#/hardware", lesson: "c7", lessonLabel: "第 7 课" },
-    { id: "performance", label: "性能分析", href: "#/performance", lesson: "c8", lessonLabel: "第 8 课" },
+    { id: "devices", key: "wf.devices", href: "#/devices", lesson: "c2", lessonNum: 2 },
+    { id: "lab", key: "wf.lab", href: "#/lab", lesson: "c3", lessonNum: 3 },
+    { id: "dataset", key: "wf.dataset", href: "#/dataset", lesson: "c4", lessonNum: 4 },
+    { id: "train", key: "wf.train", href: "#/train", lesson: "c5", lessonNum: 5 },
+    { id: "deploy", key: "wf.deploy", href: "#/deploy", lesson: "c6", lessonNum: 6 },
+    { id: "hardware", key: "wf.hardware", href: "#/hardware", lesson: "c7", lessonNum: 7 },
+    { id: "performance", key: "wf.performance", href: "#/performance", lesson: "c8", lessonNum: 8 },
   ];
 
   function workflowBar(activeId, rightHtml) {
@@ -475,13 +576,14 @@
       const cls = st.id === activeId ? "wf-bar__step is-active" : "wf-bar__step";
       const sep = idx > 0 ? '<span class="wf-bar__sep" aria-hidden="true">→</span>' : "";
       return sep + '<a class="' + cls + '" href="' + st.href + '"' +
-        (st.id === activeId ? ' aria-current="step"' : "") + ">" + escapeHtml(st.label) + "</a>";
+        (st.id === activeId ? ' aria-current="step"' : "") + ">" + escapeHtml(t(st.key)) + "</a>";
     }).join("");
     const ctxHelp = active
-      ? '<a class="wf-bar__help" href="#/learn/' + active.lesson + '" title="阅读本阶段对应的原理课程">' +
-          icon("book", 12) + "<span>" + escapeHtml(active.lessonLabel) + " · 原理参考</span></a>"
+      ? '<a class="wf-bar__help" href="#/learn/' + active.lesson + '" title="' + escapeHtml(t("wf.principleTitle")) + '">' +
+          icon("book", 12) + "<span>" + escapeHtml(t("wf.lessonPrefix", { n: active.lessonNum })) + " · " +
+          escapeHtml(t("wf.principleRef")) + "</span></a>"
       : "";
-    return '<div class="wf-bar" aria-label="实验工作流导航">' +
+    return '<div class="wf-bar" aria-label="' + escapeHtml(t("wf.navAria")) + '">' +
       '<nav class="wf-bar__steps">' + stepsHtml + "</nav>" +
       '<div class="wf-bar__right">' + (rightHtml || "") + ctxHelp + "</div>" +
     "</div>";
@@ -507,8 +609,13 @@
   let renderSeq = 0;
 
   function routeMeta(name) {
-    return routes.find(function (r) { return r.page === name; }) || {
-      page: name, title: "页面不存在", layout: "document", context: "404",
+    const r = routes.find(function (item) { return item.page === name; });
+    const key = r ? r.page : "notfound";
+    return {
+      page: name,
+      layout: r ? r.layout : "document",
+      title: t("route." + key + ".title"),
+      context: t("route." + key + ".context"),
     };
   }
 
@@ -524,7 +631,7 @@
   async function render() {
     const mySeq = ++renderSeq;
     const route = parseHash();
-    const isNavigation = currentPage !== null;
+    const isNavigation = currentPage !== null && currentPage !== route.name;
     const root = document.getElementById("page-root");
     if (!root) return;
 
@@ -555,16 +662,15 @@
 
     const module = window.PVL_PAGES && window.PVL_PAGES[route.name];
     if (!module || typeof module.render !== "function") {
-      root.innerHTML = '<div style="padding:32px"><div class="empty-state"><h2>页面不存在</h2>' +
-        "<p>当前地址没有对应的工作区视图。</p>" +
-        '<a class="btn btn-primary" href="#/">返回工作台</a></div></div>';
+      root.innerHTML = '<div style="padding:32px"><div class="empty-state"><h2>' + escapeHtml(t("page.notFoundHeading")) + "</h2>" +
+        "<p>" + escapeHtml(t("page.notFoundDesc")) + "</p>" +
+        '<a class="btn btn-primary" href="#/">' + escapeHtml(t("page.backHome")) + "</a></div></div>";
       root.setAttribute("aria-busy", "false");
       return;
     }
 
     try {
       const result = await module.render(root, route.params);
-      // 防止快速连续切路由导致过期异步渲染残留监听或定时器
       if (mySeq !== renderSeq) {
         if (typeof result === "function") {
           try { result(); } catch (e) { /* ignore */ }
@@ -578,10 +684,10 @@
       if (mySeq !== renderSeq) return;
       const info = describeError(error);
       root.innerHTML =
-        '<div style="padding:24px"><div class="banner banner-danger"><strong>工作区加载失败</strong>' +
+        '<div style="padding:24px"><div class="banner banner-danger"><strong>' + escapeHtml(t("page.loadFailed")) + "</strong>" +
         "<p>" + escapeHtml(info.message) + "</p>" +
         (info.hint ? "<p>" + escapeHtml(info.hint) + "</p>" : "") +
-        '<div class="banner-actions"><button class="btn btn-secondary btn-sm" type="button" onclick="location.reload()">重新加载</button></div></div></div>';
+        '<div class="banner-actions"><button class="btn btn-secondary btn-sm" type="button" onclick="location.reload()">' + escapeHtml(t("page.reload")) + "</button></div></div></div>";
     }
     root.setAttribute("aria-busy", "false");
 
@@ -614,43 +720,46 @@
 
     if (!deviceStatus || !deviceStatus.connected) {
       if (pill) pill.classList.add("pill-neutral");
-      if (pillText) pillText.textContent = "未连接设备";
-      if (dockName) dockName.textContent = "未连接终端";
-      if (dockSub) dockSub.textContent = store.lastPhoneAddress ? ("上次: " + store.lastPhoneAddress) : "点击连接旧手机";
+      if (pillText) pillText.textContent = t("topbar.deviceDisconnected");
+      if (dockName) dockName.textContent = t("dock.disconnected");
+      if (dockSub) dockSub.textContent = store.lastPhoneAddress
+        ? t("dock.lastAddress", { addr: store.lastPhoneAddress })
+        : t("dock.clickConnectPhone");
       if (navCount) navCount.textContent = "0/1";
       return;
     }
 
     if (navCount) navCount.textContent = "1/1";
-    const name = deviceStatus.device || "Android 终端";
+    const name = deviceStatus.device || bi("Android 终端", "Android Device");
     const endpoint = deviceStatus.host ? (deviceStatus.host + ":" + deviceStatus.port) : "";
 
     if (deviceStatus.state === "Streaming") {
       if (pill) pill.classList.add(deviceStatus.frame_stale ? "pill-warning" : "pill-live");
       if (pillText) pillText.textContent = deviceStatus.frame_stale
-        ? (name + " · 画面中断")
+        ? (name + " · " + bi("画面中断", "Stream stalled"))
         : (name + (deviceStatus.receive_fps ? (" · " + deviceStatus.receive_fps + " fps") : ""));
       if (dockDot) dockDot.classList.add(deviceStatus.frame_stale ? "is-warn" : "is-online");
       if (dockName) dockName.textContent = name;
-      if (dockSub) dockSub.textContent = endpoint || "推流中";
+      if (dockSub) dockSub.textContent = endpoint || t("dock.streaming");
     } else if (deviceStatus.state === "Reconnecting") {
       if (pill) pill.classList.add("pill-warning");
-      if (pillText) pillText.textContent = "重连中 · " + (deviceStatus.host || "");
+      if (pillText) pillText.textContent = bi("重连中 · ", "Reconnecting · ") + (deviceStatus.host || "");
       if (dockDot) dockDot.classList.add("is-warn");
       if (dockName) dockName.textContent = name;
-      if (dockSub) dockSub.textContent = "重连中…";
+      if (dockSub) dockSub.textContent = t("dock.reconnecting");
     } else if (deviceStatus.state === "Error") {
       if (pill) pill.classList.add("pill-danger");
-      if (pillText) pillText.textContent = "连接异常";
+      if (pillText) pillText.textContent = t("dock.error");
       if (dockDot) dockDot.classList.add("is-error");
       if (dockName) dockName.textContent = name;
-      if (dockSub) dockSub.textContent = "连接异常";
+      if (dockSub) dockSub.textContent = t("dock.error");
     } else {
+      const label = I18N.trDeviceState(deviceStatus.state, deviceStatus.state_label);
       if (pill) pill.classList.add("pill-warning");
-      if (pillText) pillText.textContent = deviceStatus.state_label || deviceStatus.state;
+      if (pillText) pillText.textContent = label;
       if (dockDot) dockDot.classList.add("is-warn");
       if (dockName) dockName.textContent = name;
-      if (dockSub) dockSub.textContent = deviceStatus.state_label || endpoint;
+      if (dockSub) dockSub.textContent = label || endpoint;
     }
   }
 
@@ -666,10 +775,10 @@
     pill.classList.remove("is-hidden", "pill-neutral", "pill-info", "pill-warning", "pill-danger");
     if (trainStatus.state === "running" || trainStatus.state === "cancelling") {
       pill.classList.add("pill-info");
-      text.textContent = "训练中 " + (trainStatus.percent || 0) + "%";
+      text.textContent = t("topbar.trainRunning") + " " + (trainStatus.percent || 0) + "%";
     } else {
       pill.classList.add("pill-warning");
-      text.textContent = "导出模型中…";
+      text.textContent = t("topbar.trainExporting");
     }
   }
 
@@ -706,79 +815,90 @@
   let cmdkFiltered = [];
 
   function buildCommands() {
+    const gNav = t("cmdk.groupNav");
+    const gAct = t("cmdk.groupActions");
+    const gDev = t("cmdk.groupDevice");
     const commands = [
-      { group: "工作区导航", id: "nav-home", label: "打开工作台", sub: "G W", icon: "layout", run: function () { location.hash = "#/"; } },
-      { group: "工作区导航", id: "nav-devices", label: "打开设备管理", sub: "G D", icon: "smartphone", run: function () { location.hash = "#/devices"; } },
-      { group: "工作区导航", id: "nav-lab", label: "打开视觉实验室", sub: "G L", icon: "eye", run: function () { location.hash = "#/lab"; } },
-      { group: "工作区导航", id: "nav-dataset", label: "打开数据集工作区", sub: "G S", icon: "database", run: function () { location.hash = "#/dataset"; } },
-      { group: "工作区导航", id: "nav-train", label: "打开模型训练", sub: "G T", icon: "cpu", run: function () { location.hash = "#/train"; } },
-      { group: "工作区导航", id: "nav-deploy", label: "打开手机部署与推理", sub: "", icon: "download", run: function () { location.hash = "#/deploy"; } },
-      { group: "工作区导航", id: "nav-hardware", label: "打开硬件联动", sub: "G H", icon: "plug", run: function () { location.hash = "#/hardware"; } },
-      { group: "工作区导航", id: "nav-performance", label: "打开性能分析", sub: "G P", icon: "activity", run: function () { location.hash = "#/performance"; } },
-      { group: "工作区导航", id: "nav-learn", label: "打开学习中心", sub: "", icon: "book", run: function () { location.hash = "#/learn"; } },
-      { group: "工作区导航", id: "nav-about", label: "查看能力清单与系统边界", sub: "", icon: "info", run: function () { location.hash = "#/about"; } },
+      { group: gNav, id: "nav-home", label: bi("打开工作台", "Open Workbench"), sub: "G W", icon: "layout", run: function () { location.hash = "#/"; } },
+      { group: gNav, id: "nav-devices", label: bi("打开设备管理", "Open Devices"), sub: "G D", icon: "smartphone", run: function () { location.hash = "#/devices"; } },
+      { group: gNav, id: "nav-lab", label: bi("打开视觉实验室", "Open Vision Lab"), sub: "G L", icon: "eye", run: function () { location.hash = "#/lab"; } },
+      { group: gNav, id: "nav-dataset", label: bi("打开数据集工作区", "Open Dataset Workspace"), sub: "G S", icon: "database", run: function () { location.hash = "#/dataset"; } },
+      { group: gNav, id: "nav-train", label: bi("打开模型训练", "Open Model Training"), sub: "G T", icon: "cpu", run: function () { location.hash = "#/train"; } },
+      { group: gNav, id: "nav-deploy", label: bi("打开手机部署与推理", "Open Phone Deployment"), sub: "", icon: "download", run: function () { location.hash = "#/deploy"; } },
+      { group: gNav, id: "nav-hardware", label: bi("打开硬件联动", "Open Hardware Control"), sub: "G H", icon: "plug", run: function () { location.hash = "#/hardware"; } },
+      { group: gNav, id: "nav-performance", label: bi("打开性能分析", "Open Performance Analysis"), sub: "G P", icon: "activity", run: function () { location.hash = "#/performance"; } },
+      { group: gNav, id: "nav-learn", label: bi("打开学习中心", "Open Learning Center"), sub: "", icon: "book", run: function () { location.hash = "#/learn"; } },
+      { group: gNav, id: "nav-about", label: bi("关于 Continuum（版本、能力边界与 GitHub）", "About Continuum (Version, Capabilities & GitHub)"), sub: "", icon: "info", run: function () { location.hash = "#/about"; } },
       {
-        group: "快捷动作",
+        group: gAct,
+        id: "act-lang",
+        label: isEn() ? "切换为简体中文界面 (Switch to Chinese)" : "Switch Interface to English (切换英文界面)",
+        sub: "",
+        icon: "globe",
+        run: toggleLang,
+      },
+      {
+        group: gAct,
         id: "act-theme",
-        label: getTheme() === "dark" ? "切换至浅色主题" : "切换至深色主题",
+        label: getTheme() === "dark" ? bi("切换至浅色主题", "Switch to Light Theme") : bi("切换至深色主题", "Switch to Dark Theme"),
         sub: "Shift+D",
         icon: getTheme() === "dark" ? "sun" : "moon",
         run: toggleTheme,
       },
       {
-        group: "快捷动作",
+        group: gAct,
         id: "act-sidebar",
-        label: "折叠 / 展开左侧导航栏",
+        label: bi("折叠 / 展开左侧导航栏", "Collapse / Expand Sidebar"),
         sub: "[",
         icon: "panelLeft",
         run: toggleSidebar,
       },
       {
-        group: "快捷动作",
+        group: gAct,
         id: "act-refresh",
-        label: "刷新设备与后台任务状态",
+        label: bi("刷新设备与后台任务状态", "Refresh Device & Background Task Status"),
         sub: "",
         icon: "refresh",
         run: function () {
           pollGlobalStatus();
-          appendLog("info", "system", "已手动刷新设备与任务状态");
-          toast("已刷新全局状态", "info");
+          appendLog("info", "system", bi("已手动刷新设备与任务状态", "Manually refreshed device and task status"));
+          toast(bi("已刷新全局状态", "Global status refreshed"), "info");
         },
       },
     ];
 
     if (deviceStatus && deviceStatus.connected) {
       commands.push({
-        group: "设备控制",
+        group: gDev,
         id: "dev-reconnect",
-        label: "重新连接当前手机 (" + (deviceStatus.host || "") + ")",
+        label: bi("重新连接当前手机 (", "Reconnect current phone (") + (deviceStatus.host || "") + ")",
         sub: "",
         icon: "refresh",
         run: async function () {
           try {
             await api("/api/device/reconnect", { method: "POST", body: {} });
-            appendLog("info", "device", "已通过命令面板请求重新连接");
-            toast("已请求重新连接设备", "info");
+            appendLog("info", "device", bi("已通过命令面板请求重新连接", "Reconnect requested via Command Palette"));
+            toast(bi("已请求重新连接设备", "Reconnect requested"), "info");
             pollGlobalStatus();
           } catch (error) {
-            toast("重连失败：" + describeError(error).message, "danger");
+            toast(bi("重连失败：", "Reconnect failed: ") + describeError(error).message, "danger");
           }
         },
       });
       commands.push({
-        group: "设备控制",
+        group: gDev,
         id: "dev-disconnect",
-        label: "断开当前手机连接",
+        label: bi("断开当前手机连接", "Disconnect current phone"),
         sub: "",
         icon: "x",
         run: async function () {
           try {
             await api("/api/device/disconnect", { method: "POST", body: {} });
-            appendLog("info", "device", "已通过命令面板断开设备");
-            toast("已断开手机连接", "info");
+            appendLog("info", "device", bi("已通过命令面板断开设备", "Device disconnected via Command Palette"));
+            toast(bi("已断开手机连接", "Phone disconnected"), "info");
             pollGlobalStatus();
           } catch (error) {
-            toast("断开失败：" + describeError(error).message, "danger");
+            toast(bi("断开失败：", "Disconnect failed: ") + describeError(error).message, "danger");
           }
         },
       });
@@ -797,7 +917,7 @@
 
     if (cmdkSelected >= cmdkFiltered.length) cmdkSelected = 0;
     if (!cmdkFiltered.length) {
-      listEl.innerHTML = '<div class="rp-cmdk__empty">未找到匹配的页面或命令</div>';
+      listEl.innerHTML = '<div class="rp-cmdk__empty">' + escapeHtml(t("cmdk.empty")) + "</div>";
       return;
     }
 
@@ -896,7 +1016,6 @@
     document.addEventListener("keydown", function (event) {
       if (event.isComposing || event.keyCode === 229) return;
 
-      // Ctrl+K / Cmd+K opens Command Palette (safe everywhere except when Alt/Shift held)
       if ((event.ctrlKey || event.metaKey) && !event.altKey && !event.shiftKey && event.key.toLowerCase() === "k") {
         event.preventDefault();
         if (cmdkOpen) closeCmdk();
@@ -933,7 +1052,6 @@
         return;
       }
 
-      // 绝不拦截输入框、文本编辑态或任何带 Ctrl/Meta/Alt 的浏览器快捷键
       if (isEditableElement(event.target) || event.ctrlKey || event.metaKey || event.altKey) {
         return;
       }
@@ -976,6 +1094,7 @@
   // ===================================================================
 
   function start() {
+    I18N.applyStaticDom();
     applyTheme(getTheme(), false);
     applySidebarState();
 
@@ -984,6 +1103,7 @@
     const backdrop = document.getElementById("mobile-backdrop");
     const nav = document.getElementById("app-nav");
     const themeBtn = document.getElementById("theme-toggle-btn");
+    const langBtn = document.getElementById("lang-toggle-btn");
     const cmdkOpenBtn = document.getElementById("cmdk-open-btn");
     const topCmdkBtn = document.getElementById("topbar-cmdk-btn");
     const cmdkBackdrop = document.getElementById("cmdk-backdrop");
@@ -994,6 +1114,7 @@
     if (topToggle) topToggle.addEventListener("click", toggleSidebar);
     if (backdrop) backdrop.addEventListener("click", closeMobileNav);
     if (themeBtn) themeBtn.addEventListener("click", toggleTheme);
+    if (langBtn) langBtn.addEventListener("click", toggleLang);
     if (cmdkOpenBtn) cmdkOpenBtn.addEventListener("click", openCmdk);
     if (topCmdkBtn) topCmdkBtn.addEventListener("click", openCmdk);
 
@@ -1042,6 +1163,10 @@
 
     window.addEventListener("hashchange", function () {
       closeMobileNav();
+      const urlLang = I18N.detectUrlLang();
+      if (urlLang && urlLang !== getLang()) {
+        setLang(urlLang, { silent: true, skipRender: true });
+      }
       const route = parseHash();
       if (["devices", "lab", "dataset", "train", "deploy", "hardware", "performance"].includes(route.name)) {
         const entry = { page: route.name, at: new Date().toISOString() };
@@ -1053,7 +1178,7 @@
       render();
     });
 
-    appendLog("info", "system", "Continuum 工作台已就绪（127.0.0.1 本地回环）");
+    appendLog("info", "system", bi("Continuum 工作台已就绪（127.0.0.1 本地回环）", "Continuum workbench ready (127.0.0.1 local loopback)"));
     pollGlobalStatus();
     statusPollTimer = setInterval(pollGlobalStatus, 3000);
     render();
@@ -1080,8 +1205,20 @@
     describeError: describeError,
     render: render,
     getTheme: getTheme,
-    setTheme: function (t) { applyTheme(t, true); },
+    setTheme: function (tName) { applyTheme(tName, true); },
     toggleTheme: toggleTheme,
+    lang: getLang,
+    isEn: isEn,
+    setLang: setLang,
+    toggleLang: toggleLang,
+    t: t,
+    bi: bi,
+    trVisionMode: I18N.trVisionMode,
+    trVisionParam: I18N.trVisionParam,
+    trVisionHint: I18N.trVisionHint,
+    trDeviceState: I18N.trDeviceState,
+    trBackend: I18N.translateBackend,
+    projectMeta: function () { return Object.assign({}, I18N.PROJECT_META); },
     isCommandPaletteOpen: function () { return cmdkOpen; },
     isEditableElement: isEditableElement,
     openCommandPalette: openCmdk,
@@ -1100,6 +1237,10 @@
     getTrainStatus: function () { return trainStatus; },
     refreshGlobalStatus: pollGlobalStatus,
     courses: function () { return (window.PVL_COURSES && window.PVL_COURSES) || {}; },
+    course: getLocalizedCourse,
+    coursesLocalized: getLocalizedCourses,
+    openSourceLocalized: getLocalizedOpenSource,
+    sourceGuidesLocalized: getLocalizedSourceGuides,
     courseMap: function () { return window.PVL_COURSE_MAP || {}; },
     lessonOrder: function () { return window.PVL_LESSON_ORDER || []; },
     isLessonComplete: function (id) { return (store.completedLessons || []).includes(id); },

@@ -1,22 +1,17 @@
 /**
- * Continuum — 性能分析工作台（Phase 4：Apple Instruments 风格）
- *
- * 布局结构：
- *   - 上下文工作流衔接条（+ 第 8 课原理参考）
- *   - 顶部 Instruments 采集控制栏：阶段徽章、预热/时长设置、开始/停止、时间窗进度、导出 CSV/TXT/JSON
- *   - 左主区：
- *       1. 真实时间序列帧率轨道（SVG Track View，仅采样到真实推流帧率时绘制，绝不填随机曲线）
- *       2. 三域严格隔离性能指标表：电脑端传输性能（实测）｜手机端推理性能（未接入）｜硬件执行性能（未接入）
- *       3. 功耗明确标注：不支持
- *   - 右栏（308px）：采样流程与运行环境、导出记录与路径、客观性能诊断
+ * Continuum — 性能分析工作台（全双语三域隔离视图）
  *
  * 诚实边界：
- *   - null ≠ 0，未采集一律显示“— 未采集”；
- *   - 功耗固定显示“不支持”；
+ *   - null ≠ 0，未采集一律显示“— 未采集 / Not collected”；
+ *   - 功耗固定显示“不支持 / Unsupported”；
  *   - 严禁使用随机数据、示例数据或估算值填充曲线与指标。
  */
 (function () {
   "use strict";
+
+  function bi(zh, en) {
+    return (window.PVL && typeof PVL.bi === "function") ? PVL.bi(zh, en) : zh;
+  }
 
   function ico(name, size) {
     return (window.PVL && PVL.icon) ? PVL.icon(name, size || 14) : "";
@@ -31,7 +26,7 @@
       PVL.copyText(text, msg);
       return;
     }
-    PVL.toast("当前环境不支持自动复制", "warning");
+    PVL.toast(bi("当前环境不支持自动复制", "Automatic clipboard copy is unavailable"), "warning");
   }
 
   window.PVL_PAGES = window.PVL_PAGES || {};
@@ -40,7 +35,7 @@
     render: async function (root) {
       var esc = PVL.escapeHtml;
       var POLL_MS = 1000;
-      var UNAVAILABLE = "未采集";
+      var UNAVAILABLE = bi("未采集", "Not collected");
 
       var disposed = false;
       var status = null;
@@ -48,7 +43,6 @@
       var timer = null;
       var pollInFlight = false;
       var exportHistory = [];
-      // 真实时间序列轨迹：仅来自运行期真实 /api/perf/status 返回值，绝不随机生成
       var traceSeries = [];
       var lastSampleCount = -1;
 
@@ -89,90 +83,82 @@
         '<div class="studio-ide" id="pf-ide">' +
           wfBar() +
 
-          // ---- Instruments 顶部采集控制条 ---- //
           '<div class="studio-toolbar">' +
             '<div class="studio-toolbar__group">' +
-              '<span class="studio-toolbar__title">性能分析采样台</span>' +
-              '<span id="perf-phase-badge"><span class="badge badge-neutral">空闲</span></span>' +
-              '<label class="pf-control-input">预热(s)<input class="field-input mono" id="perf-warmup" type="number" min="0" max="60" step="1" value="3"></label>' +
-              '<label class="pf-control-input">时长(s)<input class="field-input mono" id="perf-duration" type="number" min="1" max="3600" step="1" value="60"></label>' +
-              '<button class="btn btn-primary btn-xs" type="button" id="perf-start">' + ico("play", 12) + " 开始采样</button>" +
-              '<button class="btn btn-danger btn-xs" type="button" id="perf-stop" disabled>' + ico("stopSquare", 12) + " 停止</button>" +
+              '<span class="studio-toolbar__title">' + esc(bi("性能分析采样台", "Performance Profiler")) + "</span>" +
+              '<span id="perf-phase-badge"><span class="badge badge-neutral">' + esc(bi("空闲", "Idle")) + "</span></span>" +
+              '<label class="pf-control-input">' + esc(bi("预热(s)", "Warmup(s)")) + '<input class="field-input mono" id="perf-warmup" type="number" min="0" max="60" step="1" value="3"></label>' +
+              '<label class="pf-control-input">' + esc(bi("时长(s)", "Duration(s)")) + '<input class="field-input mono" id="perf-duration" type="number" min="1" max="3600" step="1" value="60"></label>' +
+              '<button class="btn btn-primary btn-xs" type="button" id="perf-start">' + ico("play", 12) + " " + esc(bi("开始采样", "Start Sampling")) + "</button>" +
+              '<button class="btn btn-danger btn-xs" type="button" id="perf-stop" disabled>' + ico("stopSquare", 12) + " " + esc(bi("停止", "Stop")) + "</button>" +
               '<span class="studio-toolbar__meta" id="perf-timer-text">00:00 / 01:00</span>' +
             "</div>" +
             '<div class="studio-toolbar__group">' +
               '<button class="btn btn-secondary btn-xs" type="button" id="perf-export-csv" disabled>' + ico("download", 12) + " CSV</button>" +
-              '<button class="btn btn-secondary btn-xs" type="button" id="perf-export-txt" disabled>摘要 TXT</button>' +
+              '<button class="btn btn-secondary btn-xs" type="button" id="perf-export-txt" disabled>' + esc(bi("摘要 TXT", "Summary TXT")) + "</button>" +
               '<button class="btn btn-secondary btn-xs" type="button" id="perf-export-json" disabled>JSON</button>' +
             "</div>" +
           "</div>" +
 
-          // ---- 主分栏：左轨道曲线与三域指标 ｜ 右流程环境与诊断 ---- //
           '<div class="studio-split">' +
 
-            '<section class="studio-pane studio-pane--center" aria-label="时间序列曲线与分域指标">' +
+            '<section class="studio-pane studio-pane--center" aria-label="' + esc(bi("时间序列曲线与分域指标", "Time-series curves and domain metrics")) + '">' +
               '<div class="studio-pane__body" style="padding:16px 18px;gap:14px">' +
 
-                // 1. Instruments 时间序列轨道
                 '<div class="pf-track-card">' +
                   '<div class="pf-track-head">' +
                     '<div class="pf-track-title">' +
                       ico("activity", 14) +
-                      "<span>传输帧率时间序列轨道（fps · 仅实测）</span>" +
+                      "<span>" + esc(bi("传输帧率时间序列轨道（fps · 仅实测）", "Transport FPS Time-Series Track (fps · Measured Only)")) + "</span>" +
                     "</div>" +
                     '<div class="tr-chart-panel__legend">' +
-                      '<span><i class="tr-legend-dot" style="background:var(--text-primary)"></i>手机采集</span>' +
-                      '<span><i class="tr-legend-dot" style="background:var(--status-green-dot)"></i>主机接收</span>' +
-                      '<span><i class="tr-legend-dot" style="background:var(--accent)"></i>视口显示</span>' +
-                      '<span class="mono" id="perf-trace-meta">0 采样点</span>' +
+                      '<span><i class="tr-legend-dot" style="background:var(--text-primary)"></i>' + esc(bi("手机采集", "Phone Capture")) + "</span>" +
+                      '<span><i class="tr-legend-dot" style="background:var(--status-green-dot)"></i>' + esc(bi("主机接收", "Host Receive")) + "</span>" +
+                      '<span><i class="tr-legend-dot" style="background:var(--accent)"></i>' + esc(bi("视口显示", "Viewport Display")) + "</span>" +
+                      '<span class="mono" id="perf-trace-meta">' + esc(bi("0 采样点", "0 samples")) + "</span>" +
                     "</div>" +
                   "</div>" +
                   '<div class="pf-track-body" id="perf-trace-host"></div>' +
                 "</div>" +
 
-                // 2. 三域严格隔离指标矩阵
                 '<div class="pf-domain-grid">' +
 
-                  // 域 A：电脑端传输性能（实测）
                   '<div class="pf-domain-box">' +
                     '<div class="pf-domain-box__head">' +
-                      '<span class="pf-domain-box__title">电脑端采集与传输性能</span>' +
-                      '<span class="badge badge-success">电脑实测</span>' +
+                      '<span class="pf-domain-box__title">' + esc(bi("电脑端采集与传输性能", "Host Capture & Transport")) + "</span>" +
+                      '<span class="badge badge-success">' + esc(bi("电脑实测", "Measured on Host")) + "</span>" +
                     "</div>" +
                     '<div class="pf-domain-box__body" id="perf-transport"></div>' +
                   "</div>" +
 
-                  // 域 B：手机端推理性能（未接入）
                   '<div class="pf-domain-box">' +
                     '<div class="pf-domain-box__head">' +
-                      '<span class="pf-domain-box__title">手机端离线推理性能</span>' +
-                      '<span class="badge badge-warning">未接入上报</span>' +
+                      '<span class="pf-domain-box__title">' + esc(bi("手机端离线推理性能", "On-Device Mobile Inference")) + "</span>" +
+                      '<span class="badge badge-warning">' + esc(bi("未接入上报", "Not Connected")) + "</span>" +
                     "</div>" +
                     '<div class="pf-domain-box__body" id="perf-inference"></div>' +
                   "</div>" +
 
-                  // 域 C：硬件执行性能（未接入）
                   '<div class="pf-domain-box">' +
                     '<div class="pf-domain-box__head">' +
-                      '<span class="pf-domain-box__title">硬件执行与联动性能</span>' +
-                      '<span class="badge badge-warning">未接入记录</span>' +
+                      '<span class="pf-domain-box__title">' + esc(bi("硬件执行与联动性能", "Hardware Execution & Control")) + "</span>" +
+                      '<span class="badge badge-warning">' + esc(bi("未接入记录", "Not Connected")) + "</span>" +
                     "</div>" +
                     '<div class="pf-domain-box__body" id="perf-hardware"></div>' +
                   "</div>" +
 
-                  // 功耗（固定不支持）
                   '<div class="pf-domain-box">' +
                     '<div class="pf-domain-box__head">' +
-                      '<span class="pf-domain-box__title">端侧功耗监测</span>' +
-                      '<span class="badge badge-neutral">不支持</span>' +
+                      '<span class="pf-domain-box__title">' + esc(bi("端侧功耗监测", "Edge Power Consumption")) + "</span>" +
+                      '<span class="badge badge-neutral">' + esc(bi("不支持", "Unsupported")) + "</span>" +
                     "</div>" +
                     '<div class="pf-domain-box__body" style="padding-top:12px;gap:8px">' +
                       '<div class="pf-power-banner">' +
-                        '<div><strong style="font-size:13px;color:var(--text-primary)">功耗数据：不支持</strong>' +
-                        '<p class="field-hint" style="margin-top:3px">主机不测量旧手机实时电流/电压，且严禁将电池电量百分比变化冒充功耗。</p></div>' +
-                        '<span class="pf-power-banner__val">不支持</span>' +
+                        '<div><strong style="font-size:13px;color:var(--text-primary)">' + esc(bi("功耗数据：不支持", "Power Telemetry: Unsupported")) + "</strong>" +
+                        '<p class="field-hint" style="margin-top:3px">' + esc(bi("主机不测量旧手机实时电流/电压，且严禁将电池电量百分比变化冒充功耗。", "The host has no current/voltage meter access and strictly refuses to fake wattage from battery percentage deltas.")) + "</p></div>" +
+                        '<span class="pf-power-banner__val">' + esc(bi("不支持", "Unsupported")) + "</span>" +
                       "</div>" +
-                      '<p class="field-hint">仅当外接功率计或设备开放真实电流/电压传感器数据时才允许接入，并须注明实测口径。</p>' +
+                      '<p class="field-hint">' + esc(bi("仅当外接功率计或设备开放真实电流/电压传感器数据时才允许接入，并须注明实测口径。", "Power metrics may only be added when backed by a real hardware meter or current/voltage sensor with explicit scope.")) + "</p>" +
                     "</div>" +
                   "</div>" +
 
@@ -181,33 +167,32 @@
               "</div>" +
             "</section>" +
 
-            // === 右栏：流程配置、环境、导出与客观诊断 === //
-            '<aside class="studio-pane studio-pane--right" aria-label="采样流程与性能诊断">' +
+            '<aside class="studio-pane studio-pane--right" aria-label="' + esc(bi("采样流程与性能诊断", "Sampling procedure and diagnostics")) + '">' +
               '<div class="studio-pane__head">' +
-                "<span>采样流程、环境与诊断</span>" +
+                "<span>" + esc(bi("采样流程、环境与诊断", "Procedure, Runtime & Diagnostics")) + "</span>" +
                 '<span class="mono" style="font-size:11px;color:var(--text-tertiary)">pvl_perf</span>' +
               "</div>" +
               '<div class="studio-pane__body">' +
 
                 '<div class="studio-section">' +
-                  '<div class="studio-section__head"><span>采样状态与控制说明</span></div>' +
-                  '<p class="field-hint" id="perf-progress-text">尚未开始采样。预热阶段不计入统计。</p>' +
-                  '<div class="dev-note-line" id="perf-control-reason">开始采样前需先连接手机推流。</div>' +
+                  '<div class="studio-section__head"><span>' + esc(bi("采样状态与控制说明", "Sampling Status & Notes")) + "</span></div>" +
+                  '<p class="field-hint" id="perf-progress-text">' + esc(bi("尚未开始采样。预热阶段不计入统计。", "Sampling idle. Warmup seconds are excluded from summary statistics.")) + "</p>" +
+                  '<div class="dev-note-line" id="perf-control-reason">' + esc(bi("开始采样前需先连接手机推流。", "Connect a streaming phone before starting sampling.")) + "</div>" +
                 "</div>" +
 
                 '<div class="studio-section">' +
-                  '<div class="studio-section__head"><span>测试流程与运行环境</span></div>' +
+                  '<div class="studio-section__head"><span>' + esc(bi("测试流程与运行环境", "Procedure & Environment")) + "</span></div>" +
                   '<div id="perf-procedure"></div>' +
                 "</div>" +
 
                 '<div class="studio-section">' +
-                  '<div class="studio-section__head"><span>性能诊断</span></div>' +
+                  '<div class="studio-section__head"><span>' + esc(bi("性能诊断", "Diagnostics")) + "</span></div>" +
                   '<div id="perf-diagnostics"></div>' +
                 "</div>" +
 
                 '<div class="studio-section">' +
-                  '<div class="studio-section__head"><span>实验报告导出</span></div>' +
-                  '<p class="field-hint" id="perf-export-reason">运行至少 1 秒采样后可导出 CSV / 摘要 TXT / JSON。</p>' +
+                  '<div class="studio-section__head"><span>' + esc(bi("实验报告导出", "Report Exports")) + "</span></div>" +
+                  '<p class="field-hint" id="perf-export-reason">' + esc(bi("运行至少 1 秒采样后可导出 CSV / 摘要 TXT / JSON。", "Record at least 1 second of samples to unlock CSV / TXT / JSON exports.")) + "</p>" +
                   '<div id="perf-export-history"></div>' +
                 "</div>" +
 
@@ -217,7 +202,6 @@
           "</div>" +
         "</div>";
 
-      // ---- DOM 引用 ----
       var phaseBadge = root.querySelector("#perf-phase-badge");
       var warmupInput = root.querySelector("#perf-warmup");
       var durationInput = root.querySelector("#perf-duration");
@@ -242,12 +226,15 @@
       };
 
       function renderTraceSvg() {
-        traceMeta.textContent = traceSeries.length + " 实测采样点";
+        traceMeta.textContent = bi(traceSeries.length + " 实测采样点", traceSeries.length + " measured point(s)");
         if (!traceSeries.length) {
           traceHost.innerHTML =
             '<div class="tr-chart-empty" style="min-height:142px">' +
-              "<strong>暂无时间序列采样数据</strong>" +
-              "<span>连接旧手机并点击“开始采样”后，预热结束即每秒按真实测量值绘制手机采集 / 主机接收 / 视口显示三条曲线。本轨道绝不填充随机或示例波形。</span>" +
+              "<strong>" + esc(bi("暂无时间序列采样数据", "No Time-Series Samples Yet")) + "</strong>" +
+              "<span>" + esc(bi(
+                "连接旧手机并点击“开始采样”后，预热结束即每秒按真实测量值绘制手机采集 / 主机接收 / 视口显示三条曲线。本轨道绝不填充随机或示例波形。",
+                "Connect your phone and click Start Sampling. Once warmup finishes, real measured Phone Capture, Host Receive, and Viewport Display FPS plot every second—never filled with synthetic waves."
+              )) + "</span>" +
             "</div>";
           return;
         }
@@ -291,7 +278,6 @@
 
       function appendRealTracePoint(s) {
         if (!s) return;
-        // 优先同步后端保存的真实时间序列（切页/刷新均完整保留）
         if (Array.isArray(s.series)) {
           traceSeries = s.series.slice(-300).map(function (pt, idx) {
             var pc = (pt && pt.pc_transport) || {};
@@ -328,53 +314,53 @@
         var hw = m.hardware || {};
         var p = m.procedure || {};
         var env = m.environment || {};
+        var notRec = bi("未记录", "Not recorded");
 
         transportEl.innerHTML =
-          metricRow("手机采集帧率", "口径：手机 /ping 自报（手机侧）", t.phone_capture_fps, " fps") +
-          metricRow("主机接收帧率", "口径：电脑每秒成功解析帧数", t.pc_receive_fps, " fps") +
-          metricRow("视口显示帧率", "口径：浏览器实际绘制回调帧率", t.pc_display_fps, " fps") +
-          metricRow("丢弃旧帧", "手机帧号增量 − 主机解析增量", t.dropped_frames, " 帧") +
-          metricRow("有效采样次数", "采样窗口内成功采集计数", t.sample_count || null, " 次");
+          metricRow(bi("手机采集帧率", "Phone Capture FPS"), bi("口径：手机 /ping 自报（手机侧）", "Scope: reported by phone /ping"), t.phone_capture_fps, " fps") +
+          metricRow(bi("主机接收帧率", "Host Receive FPS"), bi("口径：电脑每秒成功解析帧数", "Scope: frames decoded/sec on host"), t.pc_receive_fps, " fps") +
+          metricRow(bi("视口显示帧率", "Viewport Display FPS"), bi("口径：浏览器实际绘制回调帧率", "Scope: frames painted/sec in browser"), t.pc_display_fps, " fps") +
+          metricRow(bi("丢弃旧帧", "Dropped Stale Frames"), bi("手机帧号增量 − 主机解析增量", "Phone frame delta − host parsed delta"), t.dropped_frames, bi(" 帧", " frames")) +
+          metricRow(bi("有效采样次数", "Valid Samples"), bi("采样窗口内成功采集计数", "Successful ticks within window"), t.sample_count || null, bi(" 次", ""));
 
         inferenceEl.innerHTML =
-          metricRow("端侧推理帧率", "手机侧实测（尚未上报主机）", inf.phone_inference_fps, " fps") +
-          metricRow("完成推理帧 / 跳过帧", "手机侧统计（未接入）", inf.completed, "") +
-          stageRow("单帧预处理", "均值 / P50 / P95（未接入）", inf.preprocess) +
-          stageRow("单帧模型执行", "TFLite CPU 执行耗时（未接入）", inf.model) +
-          stageRow("单帧后处理", "结果解码与排序（未接入）", inf.postprocess);
+          metricRow(bi("端侧推理帧率", "Mobile Inference FPS"), bi("手机侧实测（尚未上报主机）", "Measured on phone (not yet wired to host)"), inf.phone_inference_fps, " fps") +
+          metricRow(bi("完成推理帧 / 跳过帧", "Completed / Skipped Frames"), bi("手机侧统计（未接入）", "Mobile counters (not connected)"), inf.completed, "") +
+          stageRow(bi("单帧预处理", "Preprocess Latency"), bi("均值 / P50 / P95（未接入）", "Mean / P50 / P95 (not connected)"), inf.preprocess) +
+          stageRow(bi("单帧模型执行", "Model Execution Latency"), bi("TFLite CPU 执行耗时（未接入）", "TFLite CPU timing (not connected)"), inf.model) +
+          stageRow(bi("单帧后处理", "Postprocess Latency"), bi("结果解码与排序（未接入）", "Decoding & sorting (not connected)"), inf.postprocess);
 
         hardwareEl.innerHTML =
-          metricRow("发送命令总数", "测试窗内下发命令计数（未接入）", hw.commands_sent, "") +
-          metricRow("确认已执行数", "控制器回执 executed 计数（未接入）", hw.commands_executed, "") +
-          stageRow("命令确认耗时", "下发至收到回执耗时（未接入）", hw.command_ack);
+          metricRow(bi("发送命令总数", "Commands Sent"), bi("测试窗内下发命令计数（未接入）", "Commands sent in window (not connected)"), hw.commands_sent, "") +
+          metricRow(bi("确认已执行数", "Commands Executed"), bi("控制器回执 executed 计数（未接入）", "Confirmed executed receipts (not connected)"), hw.commands_executed, "") +
+          stageRow(bi("命令确认耗时", "Command Ack Latency"), bi("下发至收到回执耗时（未接入）", "Send-to-receipt RTT (not connected)"), hw.command_ack);
 
         procedureEl.innerHTML =
           '<div class="dev-param-list">' +
-            '<div class="dev-param-row"><span class="dev-param-row__k">预热时长</span><span class="dev-param-row__v">' + PVL.metricValue(p.warmup_seconds, " s", UNAVAILABLE) + "</span></div>" +
-            '<div class="dev-param-row"><span class="dev-param-row__k">实际采样时长</span><span class="dev-param-row__v">' + PVL.metricValue(p.duration_seconds, " s", UNAVAILABLE) + "</span></div>" +
-            '<div class="dev-param-row"><span class="dev-param-row__k">客户端版本</span><span class="dev-param-row__v">' + esc(env.client_version || "未记录") + "</span></div>" +
-            '<div class="dev-param-row"><span class="dev-param-row__k">设备型号</span><span class="dev-param-row__v">' + esc(env.device_model || "未记录") + "</span></div>" +
-            '<div class="dev-param-row"><span class="dev-param-row__k">操作系统</span><span class="dev-param-row__v">' + esc(env.os_version || "未记录") + "</span></div>" +
+            '<div class="dev-param-row"><span class="dev-param-row__k">' + esc(bi("预热时长", "Warmup Window")) + '</span><span class="dev-param-row__v">' + PVL.metricValue(p.warmup_seconds, " s", UNAVAILABLE) + "</span></div>" +
+            '<div class="dev-param-row"><span class="dev-param-row__k">' + esc(bi("实际采样时长", "Measured Duration")) + '</span><span class="dev-param-row__v">' + PVL.metricValue(p.duration_seconds, " s", UNAVAILABLE) + "</span></div>" +
+            '<div class="dev-param-row"><span class="dev-param-row__k">' + esc(bi("客户端版本", "Client Version")) + '</span><span class="dev-param-row__v">' + esc(env.client_version || notRec) + "</span></div>" +
+            '<div class="dev-param-row"><span class="dev-param-row__k">' + esc(bi("设备型号", "Device Model")) + '</span><span class="dev-param-row__v">' + esc(env.device_model || notRec) + "</span></div>" +
+            '<div class="dev-param-row"><span class="dev-param-row__k">' + esc(bi("操作系统", "OS Version")) + '</span><span class="dev-param-row__v">' + esc(env.os_version || notRec) + "</span></div>" +
           "</div>" +
-          '<p class="field-hint" style="margin-top:6px">' + esc(p.notes || "预热期数据不计入统计；未采集项导出报告时保持空值。") + "</p>";
+          '<p class="field-hint" style="margin-top:6px">' + esc(p.notes || bi("预热期数据不计入统计；未采集项导出报告时保持空值。", "Warmup frames are excluded; uncollected metrics remain null in exported reports.")) + "</p>";
 
-        // 客观性能诊断（仅依据真实连接与采样状态判断）
         var diags = [];
         var connected = Boolean(deviceStatus && deviceStatus.connected);
         if (!connected) {
-          diags.push({ level: "warn", text: "手机当前离线：无法启动真实帧流性能采样。请先在设备管理或视觉实验室建立推流连接。" });
+          diags.push({ level: "warn", text: bi("手机当前离线：无法启动真实帧流性能采样。请先在设备管理或视觉实验室建立推流连接。", "Phone is offline: live transport sampling requires an active stream. Connect a phone in Devices or Vision Lab first.") });
         } else if (deviceStatus.frame_stale) {
-          diags.push({ level: "warn", text: "手机推流帧已陈旧：请确认手机 App 在前台运行，否则采样将记录空帧。" });
+          diags.push({ level: "warn", text: bi("手机推流帧已陈旧：请确认手机 App 在前台运行，否则采样将记录空帧。", "Phone frames are stale: keep the Android app in the foreground so sampling records active frames.") });
         } else {
-          diags.push({ level: "ok", text: "手机推流链路在线（" + (deviceStatus.host || "") + ":" + (deviceStatus.port || "") + "），可执行定时长传输采样。" });
+          diags.push({ level: "ok", text: bi("手机推流链路在线（" + (deviceStatus.host || "") + ":" + (deviceStatus.port || "") + "），可执行定时长传输采样。", "Phone stream online (" + (deviceStatus.host || "") + ":" + (deviceStatus.port || "") + ") — ready for timed transport sampling.") });
         }
         if (t.phone_capture_fps && t.pc_receive_fps && t.pc_receive_fps < t.phone_capture_fps * 0.7) {
-          diags.push({ level: "warn", text: "主机接收帧率显著低于手机采集帧率，可能存在局域网 Wi-Fi 带宽拥塞或丢帧。" });
+          diags.push({ level: "warn", text: bi("主机接收帧率显著低于手机采集帧率，可能存在局域网 Wi-Fi 带宽拥塞或丢帧。", "Host Receive FPS is well below Phone Capture FPS — likely Wi-Fi congestion or decode drops.") });
         }
         if (status && status.has_record && !status.running && (t.phone_capture_fps === null || t.phone_capture_fps === undefined)) {
-          diags.push({ level: "warn", text: "最近一次采样窗口内未收到有效帧，报告传输字段为空。" });
+          diags.push({ level: "warn", text: bi("最近一次采样窗口内未收到有效帧，报告传输字段为空。", "No valid frames arrived during the last sampling window; transport fields remain empty.") });
         }
-        diags.push({ level: "info", text: "手机推理耗时、硬件执行耗时与功耗尚未接入主机端，当前保持诚实“未采集 / 不支持”状态。" });
+        diags.push({ level: "info", text: bi("手机推理耗时、硬件执行耗时与功耗尚未接入主机端，当前保持诚实“未采集 / 不支持”状态。", "Mobile inference latency, hardware execution timing, and power are not wired to the host and remain explicitly marked Not collected / Unsupported.") });
 
         diagEl.innerHTML = '<div class="tr-check-list">' + diags.map(function (d) {
           var dot = d.level === "ok" ? "status-dot--green" : (d.level === "warn" ? "status-dot--amber" : "");
@@ -390,10 +376,10 @@
         var phase = (status && status.phase) || "idle";
 
         var phaseMap = {
-          idle: ["badge-neutral", "空闲"],
-          warmup: ["badge-info", "预热中"],
-          sampling: ["badge-success", "采样中"],
-          finished: ["badge-success", "已完成"],
+          idle: ["badge-neutral", bi("空闲", "Idle")],
+          warmup: ["badge-info", bi("预热中", "Warmup")],
+          sampling: ["badge-success", bi("采样中", "Sampling")],
+          finished: ["badge-success", bi("已完成", "Finished")],
         };
         var found = phaseMap[phase] || ["badge-neutral", phase];
         phaseBadge.innerHTML = '<span class="badge ' + found[0] + '">' + esc(found[1]) + "</span>";
@@ -401,7 +387,7 @@
         warmupInput.disabled = running;
         durationInput.disabled = running;
         startBtn.disabled = running;
-        startBtn.innerHTML = running ? "采样中…" : (ico("play", 12) + " 开始采样");
+        startBtn.innerHTML = running ? esc(bi("采样中…", "Sampling…")) : (ico("play", 12) + " " + esc(bi("开始采样", "Start Sampling")));
         stopBtn.disabled = !running;
 
         Object.keys(exportButtons).forEach(function (k) { exportButtons[k].disabled = !hasRecord; });
@@ -411,28 +397,28 @@
           if (phase === "warmup") {
             var warm = Number(status.warmup_seconds) || 0;
             var warmed = Math.max(0, Math.min(warm, warm - (Number(status.elapsed) || 0)));
-            timerText.textContent = "预热 " + mmss(warmed) + " / " + mmss(warm);
-            progressText.textContent = "预热中（不计入最终统计），预热完成后自动进入正式采样窗口。";
+            timerText.textContent = bi("预热 ", "Warmup ") + mmss(warmed) + " / " + mmss(warm);
+            progressText.textContent = bi("预热中（不计入最终统计），预热完成后自动进入正式采样窗口。", "Warming up (excluded from final stats); formal sampling starts automatically once warmup ends.");
           } else {
             timerText.textContent = mmss(status.elapsed) + " / " + mmss(totalPlan);
-            progressText.textContent = "正式采样中，每秒汇总真实传输帧率与丢帧。";
+            progressText.textContent = bi("正式采样中，每秒汇总真实传输帧率与丢帧。", "Actively sampling measured transport FPS and dropped frames every second.");
           }
-          controlReason.textContent = "采样进行中，预热与时长已锁定以防口径漂移，可随时提前停止。";
+          controlReason.textContent = bi("采样进行中，预热与时长已锁定以防口径漂移，可随时提前停止。", "Warmup and duration are locked while sampling to keep measurement scope consistent; stop early at any time.");
         } else if (hasRecord) {
           timerText.textContent = mmss(status.elapsed) + " / " + mmss(totalPlan);
-          progressText.textContent = "最近一次采样已结束（实际采样 " + mmss(status.elapsed) + "），可在顶栏导出报告。";
-          controlReason.textContent = "可导出 CSV / 摘要 TXT / JSON，或发起新一轮采样。";
+          progressText.textContent = bi("最近一次采样已结束（实际采样 " + mmss(status.elapsed) + "），可在顶栏导出报告。", "Last run completed (" + mmss(status.elapsed) + " sampled). Export reports from the toolbar above.");
+          controlReason.textContent = bi("可导出 CSV / 摘要 TXT / JSON，或发起新一轮采样。", "Export CSV / Summary TXT / JSON or start a fresh sampling run.");
         } else {
           timerText.textContent = "00:00 / " + mmss(totalPlan);
-          progressText.textContent = "尚未开始采样。按“预热 → 固定时长”采样真实传输帧率。";
+          progressText.textContent = bi("尚未开始采样。按“预热 → 固定时长”采样真实传输帧率。", "Idle. Runs Warmup → Timed Sampling to record measured transport FPS.");
           controlReason.textContent = (deviceStatus && deviceStatus.connected)
-            ? "手机推流已在线，点击顶栏“开始采样”启动性能测试。"
-            : "开始采样需先连接旧手机推流，离线时不会采集任何虚假数值。";
+            ? bi("手机推流已在线，点击顶栏“开始采样”启动性能测试。", "Phone stream online — click Start Sampling above to begin profiling.")
+            : bi("开始采样需先连接旧手机推流，离线时不会采集任何虚假数值。", "Connect a streaming phone first; no synthetic numbers are collected offline.");
         }
 
         exportReason.textContent = !hasRecord
-          ? "尚无采样记录：完成至少 1 秒有效采样后解锁导出。"
-          : (running ? "测试进行中，结束后导出完整报告。" : "已生成采样记录，报告将保存在本机 exports 目录。");
+          ? bi("尚无采样记录：完成至少 1 秒有效采样后解锁导出。", "No record yet: complete at least 1 second of sampling to unlock exports.")
+          : (running ? bi("测试进行中，结束后导出完整报告。", "Sampling in progress; export full report once finished.") : bi("已生成采样记录，报告将保存在本机 exports 目录。", "Sampling record ready; exports save to your local exports directory."));
       }
 
       function renderExportHistory() {
@@ -453,7 +439,7 @@
         var btn = ev.target.closest("[data-copy-exp]");
         if (!btn) return;
         var item = exportHistory[parseInt(btn.getAttribute("data-copy-exp"), 10)];
-        if (item) copySafe(item.path, "导出文件路径已复制");
+        if (item) copySafe(item.path, bi("导出文件路径已复制", "Export file path copied"));
       });
 
       async function refreshStatus() {
@@ -480,9 +466,9 @@
 
       async function runExport(kind) {
         var btn = exportButtons[kind];
-        var idleHtml = { csv: ico("download", 12) + " CSV", txt: "摘要 TXT", json: "JSON" }[kind];
+        var idleHtml = { csv: ico("download", 12) + " CSV", txt: esc(bi("摘要 TXT", "Summary TXT")), json: "JSON" }[kind];
         btn.disabled = true;
-        btn.textContent = "导出中…";
+        btn.textContent = bi("导出中…", "Exporting…");
         try {
           var data = await PVL.api("/api/perf/export?kind=" + encodeURIComponent(kind));
           var p = (data && data.path) || "";
@@ -490,12 +476,12 @@
             exportHistory.unshift({ kind: kind, path: p });
             exportHistory = exportHistory.slice(0, 6);
             renderExportHistory();
-            PVL.toast("已导出：" + p, "success");
+            PVL.toast(bi("已导出：", "Exported: ") + p, "success");
           } else {
-            PVL.toast("导出完成，但未返回路径", "warning");
+            PVL.toast(bi("导出完成，但未返回路径", "Export finished without returning path"), "warning");
           }
         } catch (error) {
-          PVL.toast("导出失败：" + PVL.describeError(error).message, "danger");
+          PVL.toast(bi("导出失败：", "Export failed: ") + PVL.describeError(error).message, "danger");
         } finally {
           if (!disposed) {
             btn.innerHTML = idleHtml;
@@ -504,24 +490,23 @@
         }
       }
 
-      // ---- 事件绑定 ----
       startBtn.addEventListener("click", async function () {
         var warmup = parseFloat(warmupInput.value);
         var duration = parseFloat(durationInput.value);
-        if (!(warmup >= 0 && warmup <= 60)) { PVL.toast("预热秒数需在 0–60 之间", "warning"); return; }
-        if (!(duration >= 1 && duration <= 3600)) { PVL.toast("时长秒数需在 1–3600 之间", "warning"); return; }
+        if (!(warmup >= 0 && warmup <= 60)) { PVL.toast(bi("预热秒数需在 0–60 之间", "Warmup must be between 0 and 60 seconds"), "warning"); return; }
+        if (!(duration >= 1 && duration <= 3600)) { PVL.toast(bi("时长秒数需在 1–3600 之间", "Duration must be between 1 and 3600 seconds"), "warning"); return; }
         startBtn.disabled = true;
-        startBtn.textContent = "启动中…";
+        startBtn.textContent = bi("启动中…", "Starting…");
         try {
           status = await PVL.api("/api/perf/start", { method: "POST", body: { warmup: warmup, duration: duration } });
           traceSeries = [];
           lastSampleCount = -1;
-          PVL.toast("性能采样已启动（预热阶段）", "success");
+          PVL.toast(bi("性能采样已启动（预热阶段）", "Performance sampling started (warmup)"), "success");
           await refreshStatus();
         } catch (error) {
           var info = PVL.describeError(error);
-          controlReason.textContent = "无法启动采样：" + info.message;
-          PVL.toast("无法启动采样：" + info.message, "danger");
+          controlReason.textContent = bi("无法启动采样：", "Unable to start sampling: ") + info.message;
+          PVL.toast(bi("无法启动采样：", "Unable to start sampling: ") + info.message, "danger");
           await refreshStatus();
         } finally {
           if (!disposed) renderControls();
@@ -530,16 +515,16 @@
 
       stopBtn.addEventListener("click", async function () {
         stopBtn.disabled = true;
-        stopBtn.textContent = "停止中…";
+        stopBtn.textContent = bi("停止中…", "Stopping…");
         try {
           status = await PVL.api("/api/perf/stop", { method: "POST" });
-          PVL.toast("已停止采样，可导出报告", "info");
+          PVL.toast(bi("已停止采样，可导出报告", "Sampling stopped — ready to export"), "info");
           await refreshStatus();
         } catch (error) {
-          PVL.toast("停止失败：" + PVL.describeError(error).message, "danger");
+          PVL.toast(bi("停止失败：", "Stop failed: ") + PVL.describeError(error).message, "danger");
         } finally {
           if (!disposed) {
-            stopBtn.innerHTML = ico("stopSquare", 12) + " 停止";
+            stopBtn.innerHTML = ico("stopSquare", 12) + " " + esc(bi("停止", "Stop"));
             renderControls();
           }
         }

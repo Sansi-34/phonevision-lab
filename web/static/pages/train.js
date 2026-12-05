@@ -1,22 +1,18 @@
 /**
- * Continuum — 模型训练工作台（Phase 4：专业 ML 实验三区布局）
- *
- * 布局结构：
- *   - 上下文工作流衔接条（+ 第 5 课原理参考）
- *   - 顶部工具栏：MobileNetV3Small 标识、计算位置声明（本地计算主机，非旧手机）、运行控制
- *   - 左栏（316px）：本地依赖检测、数据集前置就绪清单、MobileNetV3Small 真实训练参数
- *   - 右主区：
- *       上：进度条 + 5 项等宽数字核心指标 + 真实 Loss/Accuracy SVG 曲线画布 + 模型导出与一致性校验
- *       下：训练日志实时终端（错误/警告高亮、智能滚底）
+ * Continuum — 模型训练工作台（全双语三区布局）
  *
  * 诚实边界：
  *   - 明确标注训练发生在本地计算主机，不是旧手机；
  *   - 未检测到 GPU 时仅提供 CPU，绝不虚构 GPU 加速；
- *   - 后端 /api/train/status 仅返回实时快照，训练中按真实 Epoch 追加点绘制曲线，无数据时明确展示空态不画假曲线；
+ *   - 后端 /api/train/status 透传真实 Epoch 历史与快照，无数据时明确展示空态不画假曲线；
  *   - 仅训练完成（state === "done"）才允许导出，一致性校验原样展示后端实测值。
  */
 (function () {
   "use strict";
+
+  function bi(zh, en) {
+    return (window.PVL && typeof PVL.bi === "function") ? PVL.bi(zh, en) : zh;
+  }
 
   function ico(name, size) {
     return (window.PVL && PVL.icon) ? PVL.icon(name, size || 14) : "";
@@ -31,7 +27,7 @@
       PVL.copyText(text, msg);
       return;
     }
-    PVL.toast("当前环境不支持自动复制", "warning");
+    PVL.toast(bi("当前环境不支持自动复制", "Automatic clipboard copy is unavailable"), "warning");
   }
 
   window.PVL_PAGES = window.PVL_PAGES || {};
@@ -42,6 +38,7 @@
       var POLL_MS = 1500;
       var LOG_LIMIT = 200;
       var INPUT_SIZES = [160, 192, 224];
+      var unavail = bi("未采集", "Not collected");
 
       var disposed = false;
       var env = null;
@@ -52,31 +49,30 @@
       var logPinnedToBottom = true;
       var timer = null;
       var pollInFlight = false;
-      // 真实采样曲线点：仅由 /api/train/status 实测返回追加，绝不预填示例值
       var historyRunKey = "";
       var historyPoints = [];
 
       function stateBadge(state) {
         var map = {
-          idle: ["badge-neutral", "空闲"],
-          running: ["badge-info", "训练中"],
-          cancelling: ["badge-warning", "取消中"],
-          done: ["badge-success", "训练完成"],
-          cancelled: ["badge-warning", "已取消"],
-          error: ["badge-danger", "训练失败"],
+          idle: ["badge-neutral", bi("空闲", "Idle")],
+          running: ["badge-info", bi("训练中", "Training")],
+          cancelling: ["badge-warning", bi("取消中", "Cancelling")],
+          done: ["badge-success", bi("训练完成", "Completed")],
+          cancelled: ["badge-warning", bi("已取消", "Cancelled")],
+          error: ["badge-danger", bi("训练失败", "Failed")],
         };
-        var found = map[state] || ["badge-neutral", state || "未知"];
+        var found = map[state] || ["badge-neutral", state || bi("未知", "Unknown")];
         return '<span class="badge ' + found[0] + '">' + esc(found[1]) + "</span>";
       }
 
       function exportStateBadge(state) {
         var map = {
-          idle: ["badge-neutral", "未导出"],
-          running: ["badge-info", "导出中…"],
-          done: ["badge-success", "已导出"],
-          error: ["badge-danger", "导出失败"],
+          idle: ["badge-neutral", bi("未导出", "Not Exported")],
+          running: ["badge-info", bi("导出中…", "Exporting…")],
+          done: ["badge-success", bi("已导出", "Exported")],
+          error: ["badge-danger", bi("导出失败", "Export Failed")],
         };
-        var found = map[state] || ["badge-neutral", state || "未知"];
+        var found = map[state] || ["badge-neutral", state || bi("未知", "Unknown")];
         return '<span class="badge ' + found[0] + '">' + esc(found[1]) + "</span>";
       }
 
@@ -84,55 +80,49 @@
         '<div class="studio-ide" id="tr-ide">' +
           wfBar() +
 
-          // ---- 顶部实验工具栏 ---- //
           '<div class="studio-toolbar">' +
             '<div class="studio-toolbar__group">' +
-              '<span class="studio-toolbar__title">MobileNetV3Small 图像分类训练</span>' +
-              '<span class="badge badge-neutral" title="浏览器与旧手机不执行训练，全部梯度计算在本地主机 Python 服务后台完成">' +
-                ico("server", 12) + " 运行于本地计算主机（非旧手机）</span>" +
+              '<span class="studio-toolbar__title">' + esc(bi("MobileNetV3Small 图像分类训练", "MobileNetV3Small Classification Training")) + "</span>" +
+              '<span class="badge badge-neutral" title="' + esc(bi("浏览器与旧手机不执行训练，全部梯度计算在本地主机 Python 服务后台完成", "Neither the browser nor the phone runs training; all computation executes locally on your host Python service")) + '">' +
+                ico("server", 12) + " " + esc(bi("运行于本地计算主机（非旧手机）", "Runs on Local Host (Not on Phone)")) + "</span>" +
               '<span id="train-state-badge">' + stateBadge("idle") + "</span>" +
             "</div>" +
             '<div class="studio-toolbar__group">' +
-              '<button class="btn btn-primary btn-xs" type="button" id="train-start" disabled>' + ico("play", 12) + " 开始训练</button>" +
-              '<button class="btn btn-danger btn-xs" type="button" id="train-cancel" hidden>' + ico("stopSquare", 12) + " 取消训练</button>" +
-              '<a class="btn btn-secondary btn-xs" href="#/deploy">' + ico("packageBox", 12) + " 端侧部署</a>" +
+              '<button class="btn btn-primary btn-xs" type="button" id="train-start" disabled>' + ico("play", 12) + " " + esc(bi("开始训练", "Start Training")) + "</button>" +
+              '<button class="btn btn-danger btn-xs" type="button" id="train-cancel" hidden>' + ico("stopSquare", 12) + " " + esc(bi("取消训练", "Cancel Training")) + "</button>" +
+              '<a class="btn btn-secondary btn-xs" href="#/deploy">' + ico("packageBox", 12) + " " + esc(bi("端侧部署", "Deployment")) + "</a>" +
             "</div>" +
           "</div>" +
 
-          // ---- 主分栏：左训练配置与前置 ｜ 右运行监控与日志终端 ---- //
           '<div class="studio-split">' +
 
-            // === 左栏：前置检查与训练参数 === //
-            '<aside class="studio-pane studio-pane--left-wide" aria-label="训练配置与环境检测">' +
+            '<aside class="studio-pane studio-pane--left-wide" aria-label="' + esc(bi("训练配置与环境检测", "Training configuration and runtime checks")) + '">' +
               '<div class="studio-pane__head">' +
-                "<span>环境、数据与参数配置</span>" +
-                '<button class="btn btn-ghost btn-xs" type="button" id="train-recheck-btn">' + ico("refresh", 12) + " 刷新</button>" +
+                "<span>" + esc(bi("环境、数据与参数配置", "Runtime, Dataset & Hyperparameters")) + "</span>" +
+                '<button class="btn btn-ghost btn-xs" type="button" id="train-recheck-btn">' + ico("refresh", 12) + " " + esc(bi("刷新", "Refresh")) + "</button>" +
               "</div>" +
               '<div class="studio-pane__body">' +
 
-                // 1. 本地训练环境
                 '<div class="studio-section">' +
                   '<div class="studio-section__head">' +
-                    "<span>本地计算主机依赖</span>" +
-                    '<span id="train-env-badge"><span class="badge badge-neutral">检测中…</span></span>' +
+                    "<span>" + esc(bi("本地计算主机依赖", "Local Host Dependencies")) + "</span>" +
+                    '<span id="train-env-badge"><span class="badge badge-neutral">' + esc(bi("检测中…", "Checking…")) + "</span></span>" +
                   "</div>" +
-                  '<div id="train-env-body"><p class="field-hint">正在探测本地 Python / TensorFlow 环境…</p></div>' +
+                  '<div id="train-env-body"><p class="field-hint">' + esc(bi("正在探测本地 Python / TensorFlow 环境…", "Probing local Python / TensorFlow runtime…")) + "</p></div>" +
                 "</div>" +
 
-                // 2. 数据集前置条件
                 '<div class="studio-section">' +
                   '<div class="studio-section__head">' +
-                    "<span>数据集前置条件</span>" +
-                    '<a class="btn btn-ghost btn-xs" href="#/dataset">数据集页</a>' +
+                    "<span>" + esc(bi("数据集前置条件", "Dataset Prerequisites")) + "</span>" +
+                    '<a class="btn btn-ghost btn-xs" href="#/dataset">' + esc(bi("数据集页", "Datasets")) + "</a>" +
                   "</div>" +
-                  '<div id="train-pre-body"><p class="field-hint">正在读取当前打开的数据集…</p></div>' +
+                  '<div id="train-pre-body"><p class="field-hint">' + esc(bi("正在读取当前打开的数据集…", "Checking active dataset…")) + "</p></div>" +
                 "</div>" +
 
-                // 3. MobileNetV3Small 参数
                 '<div class="studio-section">' +
                   '<div class="studio-section__head">' +
-                    "<span>MobileNetV3Small 超参数</span>" +
-                    '<span class="mono" style="font-size:11px;color:var(--text-tertiary)">迁移学习</span>' +
+                    "<span>" + esc(bi("MobileNetV3Small 超参数", "MobileNetV3Small Hyperparameters")) + "</span>" +
+                    '<span class="mono" style="font-size:11px;color:var(--text-tertiary)">' + esc(bi("迁移学习", "Transfer Learning")) + "</span>" +
                   "</div>" +
                   '<div class="wb-quick-form__row">' +
                     '<div class="field">' +
@@ -145,97 +135,92 @@
                     "</div>" +
                   "</div>" +
                   '<div class="field">' +
-                    '<label class="field-label" for="train-input">输入分辨率（px）</label>' +
+                    '<label class="field-label" for="train-input">' + esc(bi("输入分辨率（px）", "Input Resolution (px)")) + "</label>" +
                     '<select class="field-select mono" id="train-input">' +
-                      '<option value="160">160 × 160（旧手机更轻量）</option>' +
-                      '<option value="192">192 × 192（均衡）</option>' +
-                      '<option value="224" selected>224 × 224（ImageNet 默认）</option>' +
+                      '<option value="160">' + esc(bi("160 × 160（旧手机更轻量）", "160 × 160 (Lighter for legacy phones)")) + "</option>" +
+                      '<option value="192">' + esc(bi("192 × 192（均衡）", "192 × 192 (Balanced)")) + "</option>" +
+                      '<option value="224" selected>' + esc(bi("224 × 224（ImageNet 默认）", "224 × 224 (ImageNet default)")) + "</option>" +
                     "</select>" +
                   "</div>" +
 
                   '<details class="lab-fold" id="train-adv-details">' +
-                    "<summary><span>高级参数（学习率 · 微调层 · 设备）</span><span>▾</span></summary>" +
+                    "<summary><span>" + esc(bi("高级参数（学习率 · 微调层 · 设备）", "Advanced (Learning Rate · Fine-Tune · Device)")) + "</span><span>▾</span></summary>" +
                     '<div class="lab-fold__body">' +
                       '<div class="wb-quick-form__row">' +
                         '<div class="field">' +
-                          '<label class="field-label" for="train-lr">学习率</label>' +
+                          '<label class="field-label" for="train-lr">' + esc(bi("学习率", "Learning Rate")) + "</label>" +
                           '<input class="field-input mono" id="train-lr" type="number" min="0.00001" max="0.1" step="0.0001" value="0.001">' +
                         "</div>" +
                         '<div class="field">' +
-                          '<label class="field-label" for="train-finetune">微调最后 N 层</label>' +
+                          '<label class="field-label" for="train-finetune">' + esc(bi("微调最后 N 层", "Fine-Tune Last N Layers")) + "</label>" +
                           '<input class="field-input mono" id="train-finetune" type="number" min="0" max="200" step="1" value="20">' +
                         "</div>" +
                       "</div>" +
                       '<div class="wb-quick-form__row">' +
                         '<div class="field">' +
-                          '<label class="field-label" for="train-seed">随机种子</label>' +
+                          '<label class="field-label" for="train-seed">' + esc(bi("随机种子", "Random Seed")) + "</label>" +
                           '<input class="field-input mono" id="train-seed" type="number" min="0" max="999999" step="1" value="1234">' +
                         "</div>" +
                         '<div class="field">' +
-                          '<label class="field-label" for="train-device">计算设备</label>' +
+                          '<label class="field-label" for="train-device">' + esc(bi("计算设备", "Compute Device")) + "</label>" +
                           '<select class="field-select" id="train-device"><option value="cpu" selected>CPU</option></select>' +
                         "</div>" +
                       "</div>" +
-                      '<p class="field-hint" id="train-device-hint">正在检测 GPU…</p>' +
+                      '<p class="field-hint" id="train-device-hint">' + esc(bi("正在检测 GPU…", "Checking GPU availability…")) + "</p>" +
                     "</div>" +
                   "</details>" +
 
-                  '<div class="dev-note-line" id="train-start-reason">正在检查前置条件…</div>' +
+                  '<div class="dev-note-line" id="train-start-reason">' + esc(bi("正在检查前置条件…", "Checking prerequisites…")) + "</div>" +
                 "</div>" +
 
               "</div>" +
             "</aside>" +
 
-            // === 右主区：运行监控 + 曲线 + 导出 + 训练日志终端 === //
-            '<section class="studio-pane studio-pane--center tr-monitor" aria-label="训练监控与日志">' +
+            '<section class="studio-pane studio-pane--center tr-monitor" aria-label="' + esc(bi("训练监控与日志", "Training monitor and logs")) + '">' +
               '<div class="tr-monitor__top">' +
 
-                // 进度栏
                 '<div class="stack stack--sm">' +
                   '<div class="row row--between">' +
-                    '<span class="studio-toolbar__title" style="font-size:13px">运行进度与实时指标</span>' +
-                    '<span class="studio-toolbar__meta" id="train-progress-text">尚未开始训练</span>' +
+                    '<span class="studio-toolbar__title" style="font-size:13px">' + esc(bi("运行进度与实时指标", "Run Progress & Live Metrics")) + "</span>" +
+                    '<span class="studio-toolbar__meta" id="train-progress-text">' + esc(bi("尚未开始训练", "No training started yet")) + "</span>" +
                   "</div>" +
-                  '<div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="训练进度" id="train-progress">' +
+                  '<div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" aria-label="' + esc(bi("训练进度", "Training progress")) + '" id="train-progress">' +
                     '<div class="progress-bar" id="train-progress-bar" style="width:0%"></div>' +
                   "</div>" +
                 "</div>" +
 
-                // 5 项核心指标条
                 '<div class="tr-metric-strip" id="train-metrics"></div>' +
 
-                // Loss & Accuracy 曲线面板（仅真实采样点，绝无假曲线）
                 '<div class="tr-chart-panel">' +
                   '<div class="tr-chart-panel__head">' +
-                    '<span>训练曲线（Loss & 准确率）</span>' +
+                    "<span>" + esc(bi("训练曲线（Loss & 准确率）", "Training Curves (Loss & Accuracy)")) + "</span>" +
                     '<div class="tr-chart-panel__legend">' +
-                      '<span><i class="tr-legend-dot" style="background:var(--text-primary)"></i>训练集</span>' +
-                      '<span><i class="tr-legend-dot" style="background:var(--accent)"></i>验证集</span>' +
-                      '<span class="mono" id="train-curve-count">0 个采样点</span>' +
+                      '<span><i class="tr-legend-dot" style="background:var(--text-primary)"></i>' + esc(bi("训练集", "Train")) + "</span>" +
+                      '<span><i class="tr-legend-dot" style="background:var(--accent)"></i>' + esc(bi("验证集", "Val")) + "</span>" +
+                      '<span class="mono" id="train-curve-count">' + esc(bi("0 个采样点", "0 points")) + "</span>" +
                     "</div>" +
                   "</div>" +
                   '<div class="tr-chart-grid">' +
                     '<div class="tr-chart-slot">' +
-                      '<span class="field-label">Loss 曲线</span>' +
+                      '<span class="field-label">' + esc(bi("Loss 曲线", "Loss Curve")) + "</span>" +
                       '<div id="train-loss-chart" style="flex:1;display:flex"></div>' +
                     "</div>" +
                     '<div class="tr-chart-slot">' +
-                      '<span class="field-label">准确率曲线</span>' +
+                      '<span class="field-label">' + esc(bi("准确率曲线", "Accuracy Curve")) + "</span>" +
                       '<div id="train-acc-chart" style="flex:1;display:flex"></div>' +
                     "</div>" +
                   "</div>" +
                 "</div>" +
 
-                // 训练结果与 TFLite 模型导出区
                 '<div class="tr-export-bar">' +
                   '<div class="row row--between">' +
                     '<div class="studio-toolbar__group">' +
-                      '<span class="studio-toolbar__title" style="font-size:13px">模型导出与一致性校验（TFLite float16）</span>' +
+                      '<span class="studio-toolbar__title" style="font-size:13px">' + esc(bi("模型导出与一致性校验（TFLite float16）", "Model Export & Consistency Check (TFLite float16)")) + "</span>" +
                       '<span id="train-export-badge">' + exportStateBadge("idle") + "</span>" +
                     "</div>" +
                     '<div class="studio-toolbar__group">' +
-                      '<button class="btn btn-ghost btn-xs" type="button" id="train-export-copy" hidden>' + ico("copy", 12) + " 复制模型包路径</button>" +
-                      '<button class="btn btn-primary btn-xs" type="button" id="train-export" disabled>' + ico("download", 12) + " 导出模型包</button>" +
+                      '<button class="btn btn-ghost btn-xs" type="button" id="train-export-copy" hidden>' + ico("copy", 12) + " " + esc(bi("复制模型包路径", "Copy Bundle Path")) + "</button>" +
+                      '<button class="btn btn-primary btn-xs" type="button" id="train-export" disabled>' + ico("download", 12) + " " + esc(bi("导出模型包", "Export Bundle")) + "</button>" +
                     "</div>" +
                   "</div>" +
                   '<div id="train-export-body"></div>' +
@@ -244,20 +229,18 @@
 
               "</div>" +
 
-              // 底部训练日志终端
-              '<section class="tr-terminal" aria-label="训练日志终端">' +
+              '<section class="tr-terminal" aria-label="' + esc(bi("训练日志终端", "Training output log")) + '">' +
                 '<div class="tr-terminal__head">' +
-                  '<span class="row" style="gap:6px">' + ico("terminal", 13) + " 训练输出日志（本地后台线程）</span>" +
-                  '<button class="btn btn-ghost btn-xs" type="button" id="train-log-bottom">滚至底部</button>' +
+                  '<span class="row" style="gap:6px">' + ico("terminal", 13) + " " + esc(bi("训练输出日志（本地后台线程）", "Training Output Log (Local Background Thread)")) + "</span>" +
+                  '<button class="btn btn-ghost btn-xs" type="button" id="train-log-bottom">' + esc(bi("滚至底部", "Jump to Bottom")) + "</button>" +
                 "</div>" +
-                '<div class="tr-terminal__body" id="train-log" role="log" aria-live="off">还没有开始训练。训练在本地主机后台线程运行，切换页面不会中断任务。</div>' +
+                '<div class="tr-terminal__body" id="train-log" role="log" aria-live="off">' + esc(bi("还没有开始训练。训练在本地主机后台线程运行，切换页面不会中断任务。", "No training started yet. Training executes in a background thread on your local host and continues across page navigation.")) + "</div>" +
               "</section>" +
             "</section>" +
 
           "</div>" +
         "</div>";
 
-      // ---- DOM 引用 ----
       var envBadge = root.querySelector("#train-env-badge");
       var envBody = root.querySelector("#train-env-body");
       var preBody = root.querySelector("#train-pre-body");
@@ -290,34 +273,33 @@
         else node.innerHTML = idleHtml;
       }
 
-      // ---- 渲染环境 ----
       function renderEnvironment() {
         if (envLoadError) {
-          envBadge.innerHTML = '<span class="badge badge-danger">检测失败</span>';
+          envBadge.innerHTML = '<span class="badge badge-danger">' + esc(bi("检测失败", "Check Failed")) + "</span>";
           envBody.innerHTML = '<div class="banner banner-danger"><p>' + esc(envLoadError) + "</p></div>";
           return;
         }
         if (!env) {
-          envBadge.innerHTML = '<span class="badge badge-neutral">检测中…</span>';
+          envBadge.innerHTML = '<span class="badge badge-neutral">' + esc(bi("检测中…", "Checking…")) + "</span>";
           return;
         }
         envBadge.innerHTML = env.ready
-          ? '<span class="badge badge-success">就绪</span>'
-          : '<span class="badge badge-warning">未安装依赖</span>';
+          ? '<span class="badge badge-success">' + esc(bi("就绪", "Ready")) + "</span>"
+          : '<span class="badge badge-warning">' + esc(bi("未安装依赖", "Missing Deps")) + "</span>";
 
         var html = '<div class="dev-param-list">' +
-          '<div class="dev-param-row"><span class="dev-param-row__k">计算位置</span><span class="dev-param-row__v">本地计算主机</span></div>' +
+          '<div class="dev-param-row"><span class="dev-param-row__k">' + esc(bi("计算位置", "Compute Host")) + '</span><span class="dev-param-row__v">' + esc(bi("本地计算主机", "Local Host PC")) + "</span></div>" +
           '<div class="dev-param-row"><span class="dev-param-row__k">TensorFlow</span><span class="dev-param-row__v">' +
-            (env.tensorflow ? esc(env.tensorflow_version || "已安装") : '<span style="color:var(--status-amber)">未安装</span>') + "</span></div>" +
-          '<div class="dev-param-row"><span class="dev-param-row__k">GPU 加速</span><span class="dev-param-row__v">' +
-            (env.gpu ? esc((env.gpu_devices || []).join(", ") || "可用") : "未检测到（使用 CPU）") + "</span></div>" +
+            (env.tensorflow ? esc(env.tensorflow_version || bi("已安装", "Installed")) : '<span style="color:var(--status-amber)">' + esc(bi("未安装", "Not installed")) + "</span>") + "</span></div>" +
+          '<div class="dev-param-row"><span class="dev-param-row__k">' + esc(bi("GPU 加速", "GPU Acceleration")) + '</span><span class="dev-param-row__v">' +
+            (env.gpu ? esc((env.gpu_devices || []).join(", ") || bi("可用", "Available")) : esc(bi("未检测到（使用 CPU）", "Not detected (CPU mode)"))) + "</span></div>" +
         "</div>";
 
         if (!env.ready) {
           html +=
             '<div class="tr-cmd-box">' + esc(env.fix_command || "pip install -r requirements.txt -r requirements-train.txt") + "</div>" +
             '<div class="actions" style="margin-top:6px">' +
-              '<button class="btn btn-secondary btn-xs" type="button" id="train-copy-fix">' + ico("copy", 12) + " 复制安装命令</button>" +
+              '<button class="btn btn-secondary btn-xs" type="button" id="train-copy-fix">' + ico("copy", 12) + " " + esc(bi("复制安装命令", "Copy Install Command")) + "</button>" +
             "</div>";
         } else {
           html += '<p class="field-hint" style="margin-top:4px">' + esc(env.reason || "") + "</p>";
@@ -327,7 +309,7 @@
         var copyBtn = envBody.querySelector("#train-copy-fix");
         if (copyBtn) {
           copyBtn.addEventListener("click", function () {
-            copySafe(env.fix_command || "", "安装命令已复制");
+            copySafe(env.fix_command || "", bi("安装命令已复制", "Install command copied"));
           });
         }
 
@@ -335,15 +317,14 @@
         if (env.gpu && (env.gpu_devices || []).length) {
           var opt = document.createElement("option");
           opt.value = "gpu";
-          opt.textContent = "GPU（" + env.gpu_devices.join("、") + "）";
+          opt.textContent = "GPU (" + env.gpu_devices.join(", ") + ")";
           deviceSelect.appendChild(opt);
-          deviceHint.textContent = "检测到 GPU；服务端启动时将实测可用性，不可用则自动回落至 CPU。";
+          deviceHint.textContent = bi("检测到 GPU；服务端启动时将实测可用性，不可用则自动回落至 CPU。", "GPU detected; availability is verified on run start and falls back to CPU if unavailable.");
         } else {
-          deviceHint.textContent = "未检测到可用 GPU（原生 Windows 上 TensorFlow 默认不支持 GPU），将严格使用 CPU 训练。";
+          deviceHint.textContent = bi("未检测到可用 GPU（原生 Windows 上 TensorFlow 默认不支持 GPU），将严格使用 CPU 训练。", "No GPU detected (native Windows TensorFlow defaults to CPU). Training runs strictly on CPU.");
         }
       }
 
-      // ---- 渲染前置条件 ----
       async function loadPreconditions() {
         var current = null;
         try { current = await PVL.api("/api/datasets/current"); } catch (e) { current = null; }
@@ -363,42 +344,44 @@
         var rows = [
           {
             ok: preconditions.opened,
-            title: preconditions.opened ? ("当前数据集：" + preconditions.datasetName) : "尚未打开数据集",
+            title: preconditions.opened ? (bi("当前数据集：", "Active dataset: ") + preconditions.datasetName) : bi("尚未打开数据集", "No dataset opened"),
             desc: preconditions.opened
-              ? ("包含 " + preconditions.classes.length + " 个类别" + (preconditions.classes.length < 2 ? "（至少需要 2 类）" : ""))
-              : "前往数据集工作区创建或打开一个本机数据集。",
+              ? bi("包含 " + preconditions.classes.length + " 个类别" + (preconditions.classes.length < 2 ? "（至少需要 2 类）" : ""), preconditions.classes.length + " class(es)" + (preconditions.classes.length < 2 ? " (need at least 2)" : ""))
+              : bi("前往数据集工作区创建或打开一个本机数据集。", "Open or create a local dataset in Dataset Workspace."),
           },
           {
             ok: preconditions.opened && preconditions.classes.length >= 2,
-            title: "分类类别数 ≥ 2",
-            desc: preconditions.opened ? ("当前 " + preconditions.classes.length + " 类") : "等待打开数据集",
+            title: bi("分类类别数 ≥ 2", "At least 2 classes"),
+            desc: preconditions.opened ? bi("当前 " + preconditions.classes.length + " 类", preconditions.classes.length + " class(es) configured") : bi("等待打开数据集", "Waiting for dataset"),
           },
           {
             ok: preconditions.splitExists,
-            title: preconditions.splitExists ? "训练 / 验证集已按批次划分" : "尚未执行按批次划分",
+            title: preconditions.splitExists ? bi("训练 / 验证集已按批次划分", "Batch-grouped train/val split ready") : bi("尚未执行按批次划分", "Not split by batch yet"),
             desc: preconditions.splitExists
-              ? ("训练 " + preconditions.train + " 张 / 验证 " + preconditions.val + " 张（split.json）")
-              : "在数据集工作区“体检与划分”生成 split.json。",
+              ? bi("训练 " + preconditions.train + " 张 / 验证 " + preconditions.val + " 张（split.json）", preconditions.train + " train / " + preconditions.val + " val (split.json)")
+              : bi("在数据集工作区“体检与划分”生成 split.json。", "Generate split.json under Check & Split in Dataset Workspace."),
           },
         ];
 
         preBody.innerHTML = '<div class="tr-check-list">' + rows.map(function (r) {
           return '<div class="tr-check-row' + (r.ok ? " is-ok" : "") + '">' +
             '<span class="status-dot' + (r.ok ? " status-dot--green" : " status-dot--amber") + '" style="margin-top:5px"></span>' +
-            '<div><strong>' + esc(r.title) + "</strong><span>" + esc(r.desc) + "</span></div>" +
+            "<div><strong>" + esc(r.title) + "</strong><span>" + esc(r.desc) + "</span></div>" +
           "</div>";
         }).join("") + "</div>";
       }
 
-      // ---- SVG 真实训练曲线渲染（绝不画假曲线） ----
       function renderCurveSvg(host, keyA, keyB, isAcc) {
         var validA = historyPoints.filter(function (pt) { return pt[keyA] !== null && pt[keyA] !== undefined; });
         var validB = historyPoints.filter(function (pt) { return pt[keyB] !== null && pt[keyB] !== undefined; });
         if (!validA.length && !validB.length) {
           host.innerHTML =
             '<div class="tr-chart-empty">' +
-              "<strong>暂无真实训练记录</strong>" +
-              "<span>后端将持久化每个真实 Epoch 的训练与验证指标；开始训练后随真实 Epoch 逐点绘制，切换页面或刷新均可恢复历史曲线，绝不填充示例曲线。</span>" +
+              "<strong>" + esc(bi("暂无真实训练记录", "No Recorded Epochs Yet")) + "</strong>" +
+              "<span>" + esc(bi(
+                "后端将持久化每个真实 Epoch 的训练与验证指标；开始训练后随真实 Epoch 逐点绘制，切换页面或刷新均可恢复历史曲线，绝不填充示例曲线。",
+                "The backend persists real per-epoch train & validation metrics. Curves plot point-by-point as epochs complete and persist across refreshes—never pre-filled with sample curves."
+              )) + "</span>" +
             "</div>";
           return;
         }
@@ -418,9 +401,9 @@
           }).join(" ");
         };
 
-        var gridLines = [0, 0.5, 1].map(function (t) {
-          var y = padT + t * (H - padT - padB);
-          var lbl = (maxY - t * (maxY - minY)).toFixed(2);
+        var gridLines = [0, 0.5, 1].map(function (tVal) {
+          var y = padT + tVal * (H - padT - padB);
+          var lbl = (maxY - tVal * (maxY - minY)).toFixed(2);
           return '<line x1="' + padL + '" y1="' + y.toFixed(1) + '" x2="' + (W - padR) + '" y2="' + y.toFixed(1) + '" stroke="var(--border-subtle)" stroke-width="1"/>' +
             '<text x="' + (padL - 4) + '" y="' + (y + 3).toFixed(1) + '" text-anchor="end" fill="var(--text-tertiary)" font-size="9" font-family="var(--font-mono)">' + lbl + "</text>";
         }).join("");
@@ -443,7 +426,6 @@
           historyRunKey = runKey;
           historyPoints = [];
         }
-        // 优先使用后端持久化的逐 Epoch 真实历史（切页/刷新/重启后可直接恢复）
         if (Array.isArray(s.history) && s.history.length) {
           historyPoints = s.history
             .filter(function (pt) { return pt && pt.epoch; })
@@ -481,20 +463,20 @@
       function renderMetricsAndCurves() {
         var s = status || {};
         var cells = [
-          { label: "训练 Loss", value: s.loss },
-          { label: "训练准确率", value: s.accuracy },
-          { label: "验证 Loss", value: s.val_loss },
-          { label: "验证准确率", value: s.val_accuracy },
-          { label: "最佳验证准确率", value: s.best_val_accuracy },
+          { label: bi("训练 Loss", "Train Loss"), value: s.loss },
+          { label: bi("训练准确率", "Train Acc"), value: s.accuracy },
+          { label: bi("验证 Loss", "Val Loss"), value: s.val_loss },
+          { label: bi("验证准确率", "Val Acc"), value: s.val_accuracy },
+          { label: bi("最佳验证准确率", "Best Val Acc"), value: s.best_val_accuracy },
         ];
         metricsEl.innerHTML = cells.map(function (c) {
           return '<div class="tr-metric-cell">' +
             '<span class="tr-metric-cell__label">' + esc(c.label) + "</span>" +
-            '<span class="tr-metric-cell__val">' + PVL.metricValue(c.value, "", "未采集") + "</span>" +
+            '<span class="tr-metric-cell__val">' + PVL.metricValue(c.value, "", unavail) + "</span>" +
           "</div>";
         }).join("");
 
-        curveCountEl.textContent = historyPoints.length + " 个实测 Epoch 点";
+        curveCountEl.textContent = bi(historyPoints.length + " 个实测 Epoch 点", historyPoints.length + " recorded epoch(s)");
         renderCurveSvg(lossChartHost, "loss", "val_loss", false);
         renderCurveSvg(accChartHost, "accuracy", "val_accuracy", true);
       }
@@ -503,7 +485,7 @@
         var s = status;
         if (!s) {
           stateBadgeEl.innerHTML = stateBadge("idle");
-          progressText.textContent = "正在读取训练状态…";
+          progressText.textContent = bi("正在读取训练状态…", "Reading training status…");
           renderMetricsAndCurves();
           return;
         }
@@ -513,7 +495,7 @@
         progressEl.setAttribute("aria-valuenow", String(percent));
         var epochText = s.total_epochs ? ("Epoch " + s.epoch + "/" + s.total_epochs) : "Epoch —";
         var stepText = s.total_steps ? ("Step " + s.step + "/" + s.total_steps) : "Step —";
-        progressText.textContent = epochText + " · " + stepText + " · " + percent + "% · 已用 " +
+        progressText.textContent = epochText + " · " + stepText + " · " + percent + "% · " + bi("已用 ", "Elapsed ") +
           PVL.formatTime(s.elapsed_seconds) + (s.message ? (" · " + s.message) : "");
 
         recordRealSample(s);
@@ -526,8 +508,8 @@
         if (!logs.length) {
           if (renderedLogCount === 0) {
             logEl.textContent = s && s.state === "error"
-              ? "训练失败，但未收到日志输出。"
-              : "还没有开始训练。训练将在本地计算主机后台线程运行，切页不中断。";
+              ? bi("训练失败，但未收到日志输出。", "Training failed without producing log output.")
+              : bi("还没有开始训练。训练将在本地计算主机后台线程运行，切页不中断。", "No training started yet. Training runs in a local background thread and persists across page navigation.");
           }
           return;
         }
@@ -562,23 +544,23 @@
 
         var canExport = trainState === "done" && expState !== "running";
         exportBtn.disabled = !canExport;
-        exportBtn.innerHTML = expState === "running" ? "导出中…" : (ico("download", 12) + " 导出模型包");
+        exportBtn.innerHTML = expState === "running" ? esc(bi("导出中…", "Exporting…")) : (ico("download", 12) + " " + esc(bi("导出模型包", "Export Bundle")));
 
         var reason = "";
-        if (expState === "running") reason = "正在后台转换 TFLite float16 并执行一致性校验…";
-        else if (trainState === "running" || trainState === "cancelling") reason = "训练尚未完成，完成后才能导出模型包。";
-        else if (trainState === "cancelled") reason = "本次训练已取消，没有可导出的最终模型。";
-        else if (trainState === "error") reason = "本次训练失败，没有可导出的模型。";
-        else if (trainState === "idle") reason = "尚未完成有效训练：导出需要一次成功完成的训练记录。";
+        if (expState === "running") reason = bi("正在后台转换 TFLite float16 并执行一致性校验…", "Converting to TFLite float16 and running consistency checks in background…");
+        else if (trainState === "running" || trainState === "cancelling") reason = bi("训练尚未完成，完成后才能导出模型包。", "Wait for training to finish before exporting.");
+        else if (trainState === "cancelled") reason = bi("本次训练已取消，没有可导出的最终模型。", "Run was cancelled; no final model available to export.");
+        else if (trainState === "error") reason = bi("本次训练失败，没有可导出的模型。", "Training failed; no model available to export.");
+        else if (trainState === "idle") reason = bi("尚未完成有效训练：导出需要一次成功完成的训练记录。", "No completed training run yet; finish a valid run to enable export.");
         exportReasonEl.textContent = reason;
 
         var html = "";
         if (expState === "error") {
-          html = '<div class="banner banner-danger"><strong>导出或一致性校验失败</strong><p>' +
-            esc((s && s.export_error) || "后端未返回具体原因") + "</p></div>";
+          html = '<div class="banner banner-danger"><strong>' + esc(bi("导出或一致性校验失败", "Export or Consistency Check Failed")) + "</strong><p>" +
+            esc((s && s.export_error) || bi("后端未返回具体原因", "No detailed reason returned by backend")) + "</p></div>";
           exportCopyBtn.hidden = true;
         } else if (expState === "running") {
-          html = '<div class="banner banner-info"><strong>正在导出 TFLite float16</strong><p>正在用固定验证样本核对 Keras 与 TFLite 输出一致性。</p></div>';
+          html = '<div class="banner banner-info"><strong>' + esc(bi("正在导出 TFLite float16", "Exporting TFLite float16")) + "</strong><p>" + esc(bi("正在用固定验证样本核对 Keras 与 TFLite 输出一致性。", "Comparing Keras and TFLite outputs against fixed validation samples.")) + "</p></div>";
           exportCopyBtn.hidden = true;
         } else if (expState === "done" && s.export_result) {
           var res = s.export_result;
@@ -586,32 +568,36 @@
           var passed = Boolean(c.passed);
           html =
             '<div class="banner ' + (passed ? "banner-success" : "banner-danger") + '">' +
-              "<strong>" + (passed ? "一致性校验通过，模型包已生成" : "一致性校验未通过，已拒绝导出") + "</strong>" +
-              "<p>最大绝对误差 " + PVL.metricValue(c.max_abs_error, "", "未采集") + "（要求 ≤ " + esc(String(c.tolerance != null ? c.tolerance : "0.05")) + "）· " +
-              "Top-1 一致率 " + PVL.metricValue(c.top1_agreement, "", "未采集") + "（要求 ≥ " + esc(String(c.min_top1_agreement != null ? c.min_top1_agreement : "0.98")) + "）· " +
-              "校验样本 " + PVL.metricValue(c.samples, "", "未采集") + "</p>" +
+              "<strong>" + esc(passed ? bi("一致性校验通过，模型包已生成", "Consistency verified — model bundle generated") : bi("一致性校验未通过，已拒绝导出", "Consistency check failed — export blocked")) + "</strong>" +
+              "<p>" + esc(bi("最大绝对误差 ", "Max Abs Error ")) + PVL.metricValue(c.max_abs_error, "", unavail) + esc(bi("（要求 ≤ ", " (req ≤ ")) + esc(String(c.tolerance != null ? c.tolerance : "0.05")) + ") · " +
+              esc(bi("Top-1 一致率 ", "Top-1 Agreement ")) + PVL.metricValue(c.top1_agreement, "", unavail) + esc(bi("（要求 ≥ ", " (req ≥ ")) + esc(String(c.min_top1_agreement != null ? c.min_top1_agreement : "0.98")) + ") · " +
+              esc(bi("校验样本 ", "Samples ")) + PVL.metricValue(c.samples, "", unavail) + "</p>" +
             "</div>";
           if (res.package_path) {
             var pkgBytes = res.package_bytes || res.package_size_bytes;
             var tflBytes = res.tflite_bytes || (res.manifest && res.manifest.model && res.manifest.model.bytes);
-            var pkgSizeText = pkgBytes ? ((pkgBytes >= 1048576 ? (pkgBytes / 1048576).toFixed(2) + " MB" : (pkgBytes / 1024).toFixed(1) + " KB") + " (" + pkgBytes + " B)") : "未记录";
-            var tflSizeText = tflBytes ? ((tflBytes >= 1048576 ? (tflBytes / 1048576).toFixed(2) + " MB" : (tflBytes / 1024).toFixed(1) + " KB") + " (" + tflBytes + " B)") : "未记录";
-            var shaText = res.package_sha256 ? (res.package_sha256.slice(0, 16) + "…") : "未记录";
+            var notRec = bi("未记录", "Not recorded");
+            var pkgSizeText = pkgBytes ? ((pkgBytes >= 1048576 ? (pkgBytes / 1048576).toFixed(2) + " MB" : (pkgBytes / 1024).toFixed(1) + " KB") + " (" + pkgBytes + " B)") : notRec;
+            var tflSizeText = tflBytes ? ((tflBytes >= 1048576 ? (tflBytes / 1048576).toFixed(2) + " MB" : (tflBytes / 1024).toFixed(1) + " KB") + " (" + tflBytes + " B)") : notRec;
+            var shaText = res.package_sha256 ? (res.package_sha256.slice(0, 16) + "…") : notRec;
             html +=
               '<div class="dev-param-list" style="margin-top:8px">' +
-                '<div class="dev-param-row"><span class="dev-param-row__k">模型包路径</span><span class="dev-param-row__v" style="word-break:break-all;white-space:normal">' + esc(res.package_path) + "</span></div>" +
-                '<div class="dev-param-row"><span class="dev-param-row__k">模型包 / TFLite 体积</span><span class="dev-param-row__v">' + esc(pkgSizeText) + " · TFLite " + esc(tflSizeText) + "</span></div>" +
-                '<div class="dev-param-row"><span class="dev-param-row__k">包完整性（SHA-256）</span><span class="dev-param-row__v mono" title="' + esc(res.package_sha256 || "") + '">' + esc(shaText) + "</span></div>" +
-                '<div class="dev-param-row"><span class="dev-param-row__k">TFLite 路径</span><span class="dev-param-row__v" style="word-break:break-all;white-space:normal">' + esc(res.tflite_path || "未记录") + "</span></div>" +
+                '<div class="dev-param-row"><span class="dev-param-row__k">' + esc(bi("模型包路径", "Bundle Path")) + '</span><span class="dev-param-row__v" style="word-break:break-all;white-space:normal">' + esc(res.package_path) + "</span></div>" +
+                '<div class="dev-param-row"><span class="dev-param-row__k">' + esc(bi("模型包 / TFLite 体积", "Bundle / TFLite Size")) + '</span><span class="dev-param-row__v">' + esc(pkgSizeText) + " · TFLite " + esc(tflSizeText) + "</span></div>" +
+                '<div class="dev-param-row"><span class="dev-param-row__k">' + esc(bi("包完整性（SHA-256）", "Integrity (SHA-256)")) + '</span><span class="dev-param-row__v mono" title="' + esc(res.package_sha256 || "") + '">' + esc(shaText) + "</span></div>" +
+                '<div class="dev-param-row"><span class="dev-param-row__k">' + esc(bi("TFLite 路径", "TFLite Path")) + '</span><span class="dev-param-row__v" style="word-break:break-all;white-space:normal">' + esc(res.tflite_path || notRec) + "</span></div>" +
               "</div>" +
-              '<div class="actions" style="margin-top:8px"><a class="btn btn-secondary btn-xs" href="#/deploy">前往端侧部署页导入手机 →</a></div>';
+              '<div class="actions" style="margin-top:8px"><a class="btn btn-secondary btn-xs" href="#/deploy">' + esc(bi("前往端侧部署页导入手机 →", "Open Phone Deployment Guide →")) + "</a></div>";
             exportCopyBtn.hidden = false;
-            exportCopyBtn.onclick = function () { copySafe(res.package_path, "模型包路径已复制"); };
+            exportCopyBtn.onclick = function () { copySafe(res.package_path, bi("模型包路径已复制", "Bundle path copied")); };
           } else {
             exportCopyBtn.hidden = true;
           }
         } else {
-          html = '<p class="field-hint">训练成功完成后，系统将把 Keras 权重转为 TFLite（float16）并用固定样本校验误差（max_abs_error ≤ 0.05 且 Top-1 ≥ 98%）；不达标时拒绝产出模型包。</p>';
+          html = '<p class="field-hint">' + esc(bi(
+            "训练成功完成后，系统将把 Keras 权重转为 TFLite（float16）并用固定样本校验误差（max_abs_error ≤ 0.05 且 Top-1 ≥ 98%）；不达标时拒绝产出模型包。",
+            "After training finishes, weights convert to TFLite (float16) and are verified against fixed samples (max_abs_error ≤ 0.05 & Top-1 ≥ 98%); export blocks if thresholds fail."
+          )) + "</p>";
           exportCopyBtn.hidden = true;
         }
         exportBody.innerHTML = html;
@@ -629,14 +615,14 @@
         cancelBtn.hidden = !running;
 
         var reason = "";
-        if (!envReady) reason = "训练环境不可用：请先在本地计算主机安装 TensorFlow（见上方命令）。";
-        else if (!preconditions.opened) reason = "未打开数据集：请先在数据集工作区创建或打开数据集。";
-        else if (preconditions.classes.length < 2) reason = "分类模型至少需要 2 个类别。";
-        else if (!preconditions.splitExists) reason = "数据集尚未按批次划分：请先在数据集页生成 split.json。";
-        else if (trainState === "running") reason = "本地主机正在训练中，可随时安全取消。";
-        else if (trainState === "cancelling") reason = "正在执行协作式取消，请等待当前步骤结束…";
-        else if (s && s.export_state === "running") reason = "正在导出模型包，完成后可启动新训练。";
-        else reason = "前置条件已就绪：点击顶栏“开始训练”在本地计算主机启动任务。";
+        if (!envReady) reason = bi("训练环境不可用：请先在本地计算主机安装 TensorFlow（见上方命令）。", "Training runtime unavailable: install TensorFlow on your local host first (see command above).");
+        else if (!preconditions.opened) reason = bi("未打开数据集：请先在数据集工作区创建或打开数据集。", "No dataset opened: create or open a dataset in Dataset Workspace first.");
+        else if (preconditions.classes.length < 2) reason = bi("分类模型至少需要 2 个类别。", "Classification requires at least 2 classes.");
+        else if (!preconditions.splitExists) reason = bi("数据集尚未按批次划分：请先在数据集页生成 split.json。", "Dataset not split yet: generate split.json in Dataset Workspace first.");
+        else if (trainState === "running") reason = bi("本地主机正在训练中，可随时安全取消。", "Training active on local host; you can safely cancel at any time.");
+        else if (trainState === "cancelling") reason = bi("正在执行协作式取消，请等待当前步骤结束…", "Cooperative cancellation requested; waiting for the current step to finish…");
+        else if (s && s.export_state === "running") reason = bi("正在导出模型包，完成后可启动新训练。", "Model export in progress; start a new run once export completes.");
+        else reason = bi("前置条件已就绪：点击顶栏“开始训练”在本地计算主机启动任务。", "All prerequisites ready: click Start Training above to launch on your local host.");
         startReason.textContent = reason;
       }
 
@@ -660,7 +646,7 @@
         try {
           status = await PVL.api("/api/train/status");
         } catch (error) {
-          if (!disposed) progressText.textContent = "无法读取训练状态：" + PVL.describeError(error).message;
+          if (!disposed) progressText.textContent = bi("无法读取训练状态：", "Unable to read training status: ") + PVL.describeError(error).message;
           return;
         } finally {
           pollInFlight = false;
@@ -672,7 +658,6 @@
         renderActions();
       }
 
-      // ---- 事件绑定 ----
       logEl.addEventListener("scroll", function () {
         logPinnedToBottom = logEl.scrollTop + logEl.clientHeight >= logEl.scrollHeight - 40;
       });
@@ -689,7 +674,7 @@
           await loadEnvironment();
           renderPreconditions();
           renderActions();
-          PVL.toast("已刷新环境与数据前置状态", "info");
+          PVL.toast(bi("已刷新环境与数据前置状态", "Environment & dataset checks refreshed"), "info");
         } finally {
           if (!disposed) recheckBtn.disabled = false;
         }
@@ -704,12 +689,12 @@
         var seed = parseInt(root.querySelector("#train-seed").value, 10);
         var device = deviceSelect.value;
 
-        if (!(epochs >= 1 && epochs <= 50)) { PVL.toast("Epochs 需要在 1–50 之间", "warning"); return; }
-        if (!(batch >= 4 && batch <= 64)) { PVL.toast("Batch 需要在 4–64 之间", "warning"); return; }
-        if (INPUT_SIZES.indexOf(inputSize) === -1) { PVL.toast("输入尺寸只能是 160 / 192 / 224", "warning"); return; }
-        if (!(lr > 0 && lr < 1)) { PVL.toast("学习率需要在 0 到 1 之间", "warning"); return; }
+        if (!(epochs >= 1 && epochs <= 50)) { PVL.toast(bi("Epochs 需要在 1–50 之间", "Epochs must be between 1 and 50"), "warning"); return; }
+        if (!(batch >= 4 && batch <= 64)) { PVL.toast(bi("Batch 需要在 4–64 之间", "Batch size must be between 4 and 64"), "warning"); return; }
+        if (INPUT_SIZES.indexOf(inputSize) === -1) { PVL.toast(bi("输入尺寸只能是 160 / 192 / 224", "Input size must be 160, 192, or 224"), "warning"); return; }
+        if (!(lr > 0 && lr < 1)) { PVL.toast(bi("学习率需要在 0 到 1 之间", "Learning rate must be between 0 and 1"), "warning"); return; }
 
-        setBusy(startBtn, true, "启动中…", ico("play", 12) + " 开始训练");
+        setBusy(startBtn, true, bi("启动中…", "Starting…"), ico("play", 12) + " " + esc(bi("开始训练", "Start Training")));
         try {
           status = await PVL.api("/api/train/start", {
             method: "POST",
@@ -727,57 +712,56 @@
           renderedLogCount = 0;
           historyPoints = [];
           logPinnedToBottom = true;
-          PVL.toast("训练已启动（本地计算主机后台运行）", "success");
+          PVL.toast(bi("训练已启动（本地计算主机后台运行）", "Training started on local host"), "success");
           await refreshStatus();
         } catch (error) {
           var info = PVL.describeError(error);
-          PVL.toast("无法开始训练：" + info.message, "danger");
-          progressText.textContent = "无法开始训练：" + info.message;
+          PVL.toast(bi("无法开始训练：", "Failed to start training: ") + info.message, "danger");
+          progressText.textContent = bi("无法开始训练：", "Failed to start training: ") + info.message;
           await refreshStatus();
         } finally {
           if (!disposed) {
-            setBusy(startBtn, false, "", ico("play", 12) + " 开始训练");
+            setBusy(startBtn, false, "", ico("play", 12) + " " + esc(bi("开始训练", "Start Training")));
             renderActions();
           }
         }
       });
 
       cancelBtn.addEventListener("click", async function () {
-        var ok = window.confirm("确定取消本次训练？\n取消会在当前步骤安全停止，不会产出最终模型。");
+        var ok = window.confirm(bi("确定取消本次训练？\n取消会在当前步骤安全停止，不会产出最终模型。", "Cancel the current training run?\nTraining will stop safely after the current step without emitting a final model."));
         if (!ok) return;
-        setBusy(cancelBtn, true, "取消中…", ico("stopSquare", 12) + " 取消训练");
+        setBusy(cancelBtn, true, bi("取消中…", "Cancelling…"), ico("stopSquare", 12) + " " + esc(bi("取消训练", "Cancel Training")));
         try {
           status = await PVL.api("/api/train/cancel", { method: "POST" });
-          PVL.toast("已发送协作式取消请求", "info");
+          PVL.toast(bi("已发送协作式取消请求", "Cancellation requested"), "info");
           await refreshStatus();
         } catch (error) {
-          PVL.toast("取消失败：" + PVL.describeError(error).message, "danger");
+          PVL.toast(bi("取消失败：", "Cancel failed: ") + PVL.describeError(error).message, "danger");
         } finally {
           if (!disposed) {
-            setBusy(cancelBtn, false, "", ico("stopSquare", 12) + " 取消训练");
+            setBusy(cancelBtn, false, "", ico("stopSquare", 12) + " " + esc(bi("取消训练", "Cancel Training")));
             renderActions();
           }
         }
       });
 
       exportBtn.addEventListener("click", async function () {
-        setBusy(exportBtn, true, "导出中…", ico("download", 12) + " 导出模型包");
+        setBusy(exportBtn, true, bi("导出中…", "Exporting…"), ico("download", 12) + " " + esc(bi("导出模型包", "Export Bundle")));
         try {
           status = await PVL.api("/api/train/export", { method: "POST" });
-          PVL.toast("模型导出已启动，正在执行一致性校验", "info");
+          PVL.toast(bi("模型导出已启动，正在执行一致性校验", "Export started — running consistency verification"), "info");
           await refreshStatus();
         } catch (error) {
-          PVL.toast("无法导出：" + PVL.describeError(error).message, "danger");
+          PVL.toast(bi("无法导出：", "Export failed: ") + PVL.describeError(error).message, "danger");
           await refreshStatus();
         } finally {
           if (!disposed) {
-            setBusy(exportBtn, false, "", ico("download", 12) + " 导出模型包");
+            setBusy(exportBtn, false, "", ico("download", 12) + " " + esc(bi("导出模型包", "Export Bundle")));
             renderExport();
           }
         }
       });
 
-      // ---- 渐进式非阻塞启动（快接口先出，TensorFlow 慢探测不卡页面） ----
       renderMetricsAndCurves();
       renderExport();
       loadPreconditions().then(function () {

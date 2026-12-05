@@ -673,6 +673,42 @@ main:focus { outline: none; }
 .rp-icon-btn.is-active { background: var(--bg-subtle); color: var(--text-primary); border-color: var(--border); }
 .rp-icon-btn:disabled { opacity: 0.38; cursor: not-allowed; }
 
+.rp-lang-switch {
+  display: inline-flex;
+  align-items: center;
+  height: 28px;
+  padding: 2px;
+  gap: 1px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-app);
+  color: var(--text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: border-color var(--dur-fast) var(--ease), background-color var(--dur-fast) var(--ease);
+}
+.rp-lang-switch:hover {
+  border-color: var(--border-strong);
+  color: var(--text-primary);
+}
+.rp-lang-switch__opt {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 22px;
+  padding: 0 7px;
+  border-radius: calc(var(--radius-sm) - 2px);
+  line-height: 1;
+  transition: background-color var(--dur-fast) var(--ease), color var(--dur-fast) var(--ease);
+}
+.rp-lang-switch__opt.is-active {
+  background: var(--bg-workspace);
+  color: var(--text-primary);
+  font-weight: 600;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
+}
+
 /* ---- 3.3 Main Workspace Viewport ---- */
 .rp-content { flex: 1 1 0; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; }
 #page-root { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }

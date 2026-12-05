@@ -6,3 +6,9 @@
 .comparison{touch-action:pan-y;cursor:ew-resize;user-select:none}
 @media(max-width:400px){.facts p{gap:10px}.facts p>span:last-child{font-size:10px}.facts strong{font-size:30px}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}*{transition:none!important}}
+.brand-logo{border-radius:6px;display:block}
+.lang-btn{padding:4px 10px;border:1px solid var(--rule);border-radius:4px;background:transparent;color:var(--ink);font-size:12px;cursor:pointer;line-height:1.2}
+.lang-btn:hover{border-color:var(--ink)}
+.footer-links{display:flex;align-items:center;gap:18px;font-size:11px;color:var(--muted)}
+.footer-links a{color:var(--muted)}
+.footer-links a:hover{color:var(--ink)}

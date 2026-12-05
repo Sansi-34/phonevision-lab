@@ -1,5 +1,5 @@
 /**
- * Continuum — 工作台 (#/) · Phase 3.1 精修版
+ * Continuum — 工作台 (#/) · 全双语精修版
  *
  * 边缘 AI 实验入口：
  *   - 顶部紧凑指挥条 + 自然融入的 7 阶段软硬件闭环路径条（基于真实后端状态，绝不虚构进度、不锁死顺序）；
@@ -9,6 +9,16 @@
  */
 (function () {
   "use strict";
+
+  function bi(zh, en) {
+    return (window.PVL && typeof PVL.bi === "function") ? PVL.bi(zh, en) : zh;
+  }
+
+  function trState(state, zhLabel) {
+    return (window.PVL && typeof PVL.trDeviceState === "function")
+      ? PVL.trDeviceState(state, zhLabel)
+      : (zhLabel || state || "");
+  }
 
   function ico(name, size) {
     return PVL.icon ? PVL.icon(name, size || 15) : "";
@@ -34,7 +44,7 @@
       var disposed = false;
       var esc = PVL.escapeHtml;
       var order = PVL.lessonOrder();
-      var courses = PVL.courses();
+      var courses = (typeof PVL.coursesLocalized === "function") ? PVL.coursesLocalized() : PVL.courses();
       var completed = PVL.store.completedLessons || [];
       var doneCount = order.filter(function (id) { return completed.includes(id); }).length;
       var nextLessonId = order.find(function (id) { return !completed.includes(id); }) || order[0];
@@ -47,157 +57,149 @@
 
       root.innerHTML =
         '<div class="wb-page">' +
-          // ---- 顶部工作区头 ---- //
           '<header class="wb-header">' +
             '<div class="wb-header__left">' +
-              '<h1 class="wb-header__title">工作台</h1>' +
+              '<h1 class="wb-header__title">' + esc(bi("工作台", "Workbench")) + "</h1>" +
               '<div class="wb-header__meta">' +
-                '<span id="wb-service-meta">' + statusDot("green") + " 本地服务在线 (127.0.0.1)</span>" +
+                '<span id="wb-service-meta">' + statusDot("green") + " " + esc(bi("本地服务在线 (127.0.0.1)", "Local server online (127.0.0.1)")) + "</span>" +
                 '<span class="wb-header__sep" aria-hidden="true">·</span>' +
-                '<span id="wb-env-meta">训练环境探测中…</span>' +
+                '<span id="wb-env-meta">' + esc(bi("训练环境探测中…", "Checking training runtime…")) + "</span>" +
                 '<span class="wb-header__sep" aria-hidden="true">·</span>' +
-                '<span id="wb-dataset-meta">正在扫描数据集…</span>' +
+                '<span id="wb-dataset-meta">' + esc(bi("正在扫描数据集…", "Scanning datasets…")) + "</span>" +
               "</div>" +
             "</div>" +
             '<div class="wb-header__actions">' +
-              '<a class="btn btn-primary" href="#/lab">' + ico("eye", 14) + " 进入视觉实验室</a>" +
-              '<a class="btn btn-secondary" href="#/devices">' + ico("smartphone", 14) + " 设备管理</a>" +
+              '<a class="btn btn-primary" href="#/lab">' + ico("eye", 14) + " " + esc(bi("进入视觉实验室", "Open Vision Lab")) + "</a>" +
+              '<a class="btn btn-secondary" href="#/devices">' + ico("smartphone", 14) + " " + esc(bi("设备管理", "Devices")) + "</a>" +
             "</div>" +
           "</header>" +
 
-          // ---- Continuum 边缘闭环路径条（真实状态驱动，非大卡片） ---- //
-          '<section class="wb-pipeline-wrap" aria-label="边缘视觉实验路径">' +
-            '<nav class="wb-pipeline-rail" id="wb-pipeline-rail" aria-label="实验环节导航"></nav>' +
+          '<section class="wb-pipeline-wrap" aria-label="' + esc(bi("边缘视觉实验路径", "Edge vision workflow pipeline")) + '">' +
+            '<nav class="wb-pipeline-rail" id="wb-pipeline-rail" aria-label="' + esc(bi("实验环节导航", "Pipeline stage navigation")) + '"></nav>' +
             '<div class="wb-next-strip" id="wb-next-strip">' +
-              '<span class="wb-next-strip__text"><strong>当前状态</strong><span>正在读取真实设备与资产状态…</span></span>' +
+              '<span class="wb-next-strip__text"><strong>' + esc(bi("当前状态", "Current Status")) + "</strong><span>" + esc(bi("正在读取真实设备与资产状态…", "Loading live device and asset status…")) + "</span></span>" +
             "</div>" +
           "</section>" +
 
-          // ---- 主体双栏工作区 ---- //
           '<div class="wb-grid">' +
             '<div class="wb-primary">' +
 
-              // 1. 活跃节点与运行任务
               '<section class="ws-section" aria-labelledby="wb-sec-nodes">' +
                 '<div class="ws-section-head">' +
                   '<span class="ws-section-head__title" id="wb-sec-nodes">' +
-                    ico("activity", 13) + " 节点与后台任务" +
+                    ico("activity", 13) + " " + esc(bi("节点与后台任务", "Nodes & Background Jobs")) +
                     '<span class="ws-section-head__count">4</span>' +
                   "</span>" +
                   '<div class="ws-section-head__actions">' +
-                    '<button class="btn btn-ghost btn-xs" type="button" id="wb-refresh-btn">' + ico("refresh", 12) + " 刷新</button>" +
+                    '<button class="btn btn-ghost btn-xs" type="button" id="wb-refresh-btn">' + ico("refresh", 12) + " " + esc(bi("刷新", "Refresh")) + "</button>" +
                   "</div>" +
                 "</div>" +
                 '<div class="ws-list" id="wb-nodes-list">' +
-                  '<div class="ws-empty-row"><span>正在读取设备与任务状态…</span></div>' +
+                  '<div class="ws-empty-row"><span>' + esc(bi("正在读取设备与任务状态…", "Loading device and task status…")) + "</span></div>" +
                 "</div>" +
               "</section>" +
 
-              // 2. 本机数据集与模型产物
               '<section class="ws-section" aria-labelledby="wb-sec-assets">' +
                 '<div class="ws-section-head">' +
                   '<span class="ws-section-head__title" id="wb-sec-assets">' +
-                    ico("database", 13) + " 本机数据集与实验资产" +
+                    ico("database", 13) + " " + esc(bi("本机数据集与实验资产", "Local Datasets & Artifacts")) +
                     '<span class="ws-section-head__count" id="wb-ds-count">—</span>' +
                   "</span>" +
                   '<div class="ws-section-head__actions">' +
-                    '<a class="btn btn-ghost btn-xs" href="#/dataset">全部数据集</a>' +
+                    '<a class="btn btn-ghost btn-xs" href="#/dataset">' + esc(bi("全部数据集", "All Datasets")) + "</a>" +
                   "</div>" +
                 "</div>" +
                 '<div class="ws-list" id="wb-datasets-list">' +
-                  '<div class="ws-empty-row"><span>正在读取本地数据集…</span></div>' +
+                  '<div class="ws-empty-row"><span>' + esc(bi("正在读取本地数据集…", "Loading local datasets…")) + "</span></div>" +
                 "</div>" +
                 '<div id="wb-lastrun-slot"></div>' +
               "</section>" +
 
-              // 3. 最近工作记录
               '<section class="ws-section" aria-labelledby="wb-sec-recent">' +
                 '<div class="ws-section-head">' +
-                  '<span class="ws-section-head__title" id="wb-sec-recent">' + ico("layout", 13) + " 最近工作记录</span>" +
+                  '<span class="ws-section-head__title" id="wb-sec-recent">' + ico("layout", 13) + " " + esc(bi("最近工作记录", "Recent Activity")) + "</span>" +
                   '<div class="ws-section-head__actions">' +
-                    '<a class="btn btn-ghost btn-xs" href="#/progress">完整记录</a>' +
+                    '<a class="btn btn-ghost btn-xs" href="#/progress">' + esc(bi("完整记录", "View All")) + "</a>" +
                   "</div>" +
                 "</div>" +
                 '<div class="ws-list" id="wb-recent-list"></div>' +
               "</section>" +
 
-              // 4. 紧凑闭环学习指南
               '<section class="ws-section" aria-labelledby="wb-sec-learn">' +
                 '<div class="ws-section-head">' +
                   '<span class="ws-section-head__title" id="wb-sec-learn">' +
-                    ico("book", 13) + " 入门与原理指南" +
+                    ico("book", 13) + " " + esc(bi("入门与原理指南", "Curriculum & Fundamentals")) +
                     '<span class="ws-section-head__count">' + doneCount + "/" + order.length + "</span>" +
                   "</span>" +
                   '<div class="ws-section-head__actions">' +
-                    '<a class="btn btn-ghost btn-xs" href="#/learn">学习中心</a>' +
-                    '<a class="btn btn-ghost btn-xs" href="#/opensource">开源路线</a>' +
+                    '<a class="btn btn-ghost btn-xs" href="#/learn">' + esc(bi("学习中心", "Learning Center")) + "</a>" +
+                    '<a class="btn btn-ghost btn-xs" href="#/opensource">' + esc(bi("开源路线", "Open Source")) + "</a>" +
                   "</div>" +
                 "</div>" +
                 '<div class="wb-progress-inline">' +
                   '<div class="wb-progress-inline__bar"><div class="progress"><div class="progress-bar" style="width:' + pct + '%"></div></div></div>' +
                   '<span class="ws-row__sub" style="flex:1">' +
                     (nextLessonId
-                      ? ("下一节：" + esc(nextCourse.title || nextLessonId))
-                      : "已完成全部 8 节基础课程。") +
+                      ? (esc(bi("下一节：", "Up next: ")) + esc(nextCourse.title || nextLessonId))
+                      : esc(bi("已完成全部 8 节基础课程。", "All 8 core lessons completed."))) +
                   "</span>" +
                   '<a class="btn btn-secondary btn-xs" href="' + (nextLessonId ? "#/learn/" + esc(nextLessonId) : "#/lab") + '">' +
-                    (doneCount > 0 ? "继续阅读" : "开始第 1 课") + "</a>" +
+                    esc(doneCount > 0 ? bi("继续阅读", "Continue") : bi("开始第 1 课", "Start Lesson 1")) + "</a>" +
                 "</div>" +
                 '<details class="wb-lesson-details">' +
-                  "<summary><span>展开全部 " + order.length + " 节课程目录</span><span>" + pct + "% 已完成</span></summary>" +
+                  "<summary><span>" + esc(bi("展开全部 " + order.length + " 节课程目录", "Show all " + order.length + " lessons")) + "</span><span>" + pct + "% " + esc(bi("已完成", "completed")) + "</span></summary>" +
                   '<div class="ws-list" id="wb-lessons-list"></div>' +
                 "</details>" +
               "</section>" +
 
             "</div>" +
 
-            // ---- 右侧上下文边栏 ---- //
-            '<aside class="wb-aside" aria-label="快速连接与运行环境">' +
+            '<aside class="wb-aside" aria-label="' + esc(bi("快速连接与运行环境", "Quick connect and runtime")) + '">' +
 
               '<section class="wb-aside-block">' +
                 '<div class="wb-aside-block__head">' +
-                  '<h2 class="wb-aside-block__title">连接旧手机</h2>' +
-                  '<span class="badge badge-neutral" id="wb-quick-badge">离线</span>' +
+                  '<h2 class="wb-aside-block__title">' + esc(bi("连接旧手机", "Connect Phone")) + "</h2>" +
+                  '<span class="badge badge-neutral" id="wb-quick-badge">' + esc(bi("离线", "Offline")) + "</span>" +
                 "</div>" +
                 '<form class="wb-quick-form" id="wb-quick-connect" novalidate>' +
                   '<div class="wb-quick-form__row">' +
-                    '<input class="field-input mono" id="wb-host" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="192.168.x.x" value="' + esc(initHost) + '" aria-label="手机局域网 IP">' +
-                    '<input class="field-input mono" id="wb-port" type="text" inputmode="numeric" autocomplete="off" value="' + esc(initPort) + '" aria-label="端口">' +
+                    '<input class="field-input mono" id="wb-host" type="text" inputmode="decimal" autocomplete="off" spellcheck="false" placeholder="192.168.x.x" value="' + esc(initHost) + '" aria-label="' + esc(bi("手机局域网 IP", "Phone LAN IP")) + '">' +
+                    '<input class="field-input mono" id="wb-port" type="text" inputmode="numeric" autocomplete="off" value="' + esc(initPort) + '" aria-label="' + esc(bi("端口", "Port")) + '">' +
                   "</div>" +
                   '<div class="actions">' +
-                    '<button class="btn btn-primary btn-sm grow" type="submit" id="wb-connect-btn">连接终端</button>' +
-                    '<button class="btn btn-secondary btn-sm" type="button" id="wb-disconnect-btn" disabled>断开</button>' +
+                    '<button class="btn btn-primary btn-sm grow" type="submit" id="wb-connect-btn">' + esc(bi("连接终端", "Connect Device")) + "</button>" +
+                    '<button class="btn btn-secondary btn-sm" type="button" id="wb-disconnect-btn" disabled>' + esc(bi("断开", "Disconnect")) + "</button>" +
                   "</div>" +
                   '<p class="field-error" id="wb-connect-err" hidden></p>' +
-                  '<p class="field-hint">手机与电脑连同一 Wi-Fi，在 App 点击“开始推流”（默认端口 8080）。</p>' +
+                  '<p class="field-hint">' + esc(bi("手机与电脑连同一 Wi-Fi，在 App 点击“开始推流”（默认端口 8080）。", "Connect phone and PC to the same Wi-Fi and tap Start Streaming in the app (default port 8080).")) + "</p>" +
                 "</form>" +
               "</section>" +
 
               '<section class="wb-aside-block">' +
                 '<div class="wb-aside-block__head">' +
-                  '<h2 class="wb-aside-block__title">快捷跳转</h2>' +
+                  '<h2 class="wb-aside-block__title">' + esc(bi("快捷跳转", "Quick Jump")) + "</h2>" +
                   '<kbd class="kbd">⌘K</kbd>' +
                 "</div>" +
                 '<div class="wb-action-list">' +
-                  '<a class="wb-action-item" href="#/devices"><span class="wb-action-item__left">' + ico("smartphone", 14) + ' 设备管理</span><kbd class="kbd">G D</kbd></a>' +
-                  '<a class="wb-action-item" href="#/lab"><span class="wb-action-item__left">' + ico("eye", 14) + ' 视觉实验室</span><kbd class="kbd">G L</kbd></a>' +
-                  '<a class="wb-action-item" href="#/dataset"><span class="wb-action-item__left">' + ico("database", 14) + ' 数据集工作区</span><kbd class="kbd">G S</kbd></a>' +
-                  '<a class="wb-action-item" href="#/train"><span class="wb-action-item__left">' + ico("cpu", 14) + ' 模型训练</span><kbd class="kbd">G T</kbd></a>' +
-                  '<a class="wb-action-item" href="#/hardware"><span class="wb-action-item__left">' + ico("plug", 14) + ' 硬件联动</span><kbd class="kbd">G H</kbd></a>' +
-                  '<a class="wb-action-item" href="#/performance"><span class="wb-action-item__left">' + ico("activity", 14) + ' 性能分析</span><kbd class="kbd">G P</kbd></a>' +
+                  '<a class="wb-action-item" href="#/devices"><span class="wb-action-item__left">' + ico("smartphone", 14) + " " + esc(bi("设备管理", "Devices")) + '</span><kbd class="kbd">G D</kbd></a>' +
+                  '<a class="wb-action-item" href="#/lab"><span class="wb-action-item__left">' + ico("eye", 14) + " " + esc(bi("视觉实验室", "Vision Lab")) + '</span><kbd class="kbd">G L</kbd></a>' +
+                  '<a class="wb-action-item" href="#/dataset"><span class="wb-action-item__left">' + ico("database", 14) + " " + esc(bi("数据集工作区", "Dataset Workspace")) + '</span><kbd class="kbd">G S</kbd></a>' +
+                  '<a class="wb-action-item" href="#/train"><span class="wb-action-item__left">' + ico("cpu", 14) + " " + esc(bi("模型训练", "Model Training")) + '</span><kbd class="kbd">G T</kbd></a>' +
+                  '<a class="wb-action-item" href="#/hardware"><span class="wb-action-item__left">' + ico("plug", 14) + " " + esc(bi("硬件联动", "Hardware Control")) + '</span><kbd class="kbd">G H</kbd></a>' +
+                  '<a class="wb-action-item" href="#/performance"><span class="wb-action-item__left">' + ico("activity", 14) + " " + esc(bi("性能分析", "Performance")) + '</span><kbd class="kbd">G P</kbd></a>' +
                 "</div>" +
               "</section>" +
 
               '<section class="wb-aside-block">' +
                 '<div class="wb-aside-block__head">' +
-                  '<h2 class="wb-aside-block__title">本机运行环境</h2>' +
-                  '<a class="btn btn-ghost btn-xs" href="#/about">能力清单</a>' +
+                  '<h2 class="wb-aside-block__title">' + esc(bi("本机运行环境", "Local Runtime")) + "</h2>" +
+                  '<a class="btn btn-ghost btn-xs" href="#/about">' + esc(bi("关于与边界", "About")) + "</a>" +
                 "</div>" +
                 '<div class="wb-kv" id="wb-runtime-kv">' +
-                  '<div class="wb-kv__row"><span class="wb-kv__k">TensorFlow</span><span class="wb-kv__v">检测中…</span></div>' +
-                  '<div class="wb-kv__row"><span class="wb-kv__k">计算后端</span><span class="wb-kv__v">检测中…</span></div>' +
-                  '<div class="wb-kv__row"><span class="wb-kv__k">数据隐私</span><span class="wb-kv__v">纯本地 · 无遥测</span></div>' +
-                  '<div class="wb-kv__row"><span class="wb-kv__k">服务地址</span><span class="wb-kv__v">127.0.0.1</span></div>' +
+                  '<div class="wb-kv__row"><span class="wb-kv__k">TensorFlow</span><span class="wb-kv__v">' + esc(bi("检测中…", "Checking…")) + "</span></div>" +
+                  '<div class="wb-kv__row"><span class="wb-kv__k">' + esc(bi("计算后端", "Compute")) + '</span><span class="wb-kv__v">' + esc(bi("检测中…", "Checking…")) + "</span></div>" +
+                  '<div class="wb-kv__row"><span class="wb-kv__k">' + esc(bi("数据隐私", "Privacy")) + '</span><span class="wb-kv__v">' + esc(bi("纯本地 · 无遥测", "Local-only · No telemetry")) + "</span></div>" +
+                  '<div class="wb-kv__row"><span class="wb-kv__k">' + esc(bi("服务地址", "Bind Host")) + '</span><span class="wb-kv__v">127.0.0.1</span></div>' +
                 "</div>" +
               "</section>" +
 
@@ -235,20 +237,20 @@
             '<span class="ws-row__sub">' + esc(c.subtitle || "") + "</span>" +
           "</span>" +
           '<span class="ws-row__meta">' +
-            '<span class="mono">约 ' + esc(c.minutes || 10) + " min</span>" +
-            '<span class="badge ' + (isDone ? "badge-success" : "badge-neutral") + '">' + (isDone ? "已完成" : "未完成") + "</span>" +
+            '<span class="mono">' + esc(bi("约 " + (c.minutes || 10) + " min", "~" + (c.minutes || 10) + " min")) + "</span>" +
+            '<span class="badge ' + (isDone ? "badge-success" : "badge-neutral") + '">' + esc(isDone ? bi("已完成", "Done") : bi("未完成", "Pending")) + "</span>" +
           "</span>" +
         "</a>";
       }).join("");
 
       var pageNames = {
-        devices: { name: "设备管理", desc: "旧手机、ESP32 与本地主机状态检查", icon: "smartphone" },
-        lab: { name: "视觉实验室", desc: "实时帧流与 5 种 OpenCV 处理管线", icon: "eye" },
-        dataset: { name: "数据集工作区", desc: "按采集批次管理样本、体检与划分", icon: "database" },
-        train: { name: "模型训练", desc: "MobileNetV3Small 迁移学习与导出", icon: "cpu" },
-        deploy: { name: "手机部署与推理", desc: "TFLite 模型包离线导入指南", icon: "download" },
-        hardware: { name: "硬件联动", desc: "ESP32 手动验证与四态回执记录", icon: "plug" },
-        performance: { name: "性能分析", desc: "传输帧率实测采样与报告导出", icon: "activity" },
+        devices: { name: bi("设备管理", "Devices"), desc: bi("旧手机、ESP32 与本地主机状态检查", "Repurposed phone, ESP32, and local host inspection"), icon: "smartphone" },
+        lab: { name: bi("视觉实验室", "Vision Lab"), desc: bi("实时帧流与 5 种 OpenCV 处理管线", "Live stream and 5 OpenCV processing modes"), icon: "eye" },
+        dataset: { name: bi("数据集工作区", "Dataset Workspace"), desc: bi("按采集批次管理样本、体检与划分", "Manage samples, health checks, and batch splits"), icon: "database" },
+        train: { name: bi("模型训练", "Model Training"), desc: bi("MobileNetV3Small 迁移学习与导出", "MobileNetV3Small transfer learning & export"), icon: "cpu" },
+        deploy: { name: bi("手机部署与推理", "Phone Deployment"), desc: bi("TFLite 模型包离线导入指南", "Offline TFLite bundle import guide"), icon: "download" },
+        hardware: { name: bi("硬件联动", "Hardware Control"), desc: bi("ESP32 手动验证与四态回执记录", "Manual ESP32 verification & 4-state receipts"), icon: "plug" },
+        performance: { name: bi("性能分析", "Performance Analysis"), desc: bi("传输帧率实测采样与报告导出", "Measured transport FPS sampling & export"), icon: "activity" },
       };
 
       function renderRecent() {
@@ -256,8 +258,8 @@
         if (!recent.length) {
           recentList.innerHTML =
             '<div class="ws-empty-row">' +
-              "<span>尚无最近打开记录。无需连接手机即可在视觉实验室加载本地示例图，或直接查看本机数据集。</span>" +
-              '<a class="btn btn-secondary btn-xs" href="#/lab">打开视觉实验室</a>' +
+              "<span>" + esc(bi("尚无最近打开记录。无需连接手机即可在视觉实验室加载本地示例图，或直接查看本机数据集。", "No recent workspace visits yet. Try the built-in sample image in Vision Lab offline or inspect local datasets.")) + "</span>" +
+              '<a class="btn btn-secondary btn-xs" href="#/lab">' + esc(bi("打开视觉实验室", "Open Vision Lab")) + "</a>" +
             "</div>";
           return;
         }
@@ -286,7 +288,6 @@
         lastRun: null,
       };
 
-      // 根据真实 API 状态渲染 7 阶段路径条与诚实的“下一步建议”
       function renderPipelineAndNext() {
         var d = state.device;
         var h = state.hardware;
@@ -304,45 +305,45 @@
         var steps = [
           {
             href: "#/devices",
-            name: "连接旧手机",
+            name: bi("连接旧手机", "Connect Phone"),
             dot: phoneOnline ? "green" : (phoneConn ? "amber" : ""),
-            state: phoneOnline ? "已推流" : (phoneConn ? (d.state_label || "连接中") : "离线"),
+            state: phoneOnline ? bi("已推流", "Streaming") : (phoneConn ? trState(d.state, d.state_label || "连接中") : bi("离线", "Offline")),
           },
           {
             href: "#/lab",
-            name: "视觉实验",
+            name: bi("视觉实验", "Vision Lab"),
             dot: phoneOnline ? "green" : "",
-            state: phoneOnline ? "实时流就绪" : "可本地演练",
+            state: phoneOnline ? bi("实时流就绪", "Live ready") : bi("可本地演练", "Sample ready"),
           },
           {
             href: "#/dataset",
-            name: "数据集采集",
+            name: bi("数据集采集", "Dataset"),
             dot: dsListData.length > 0 ? "green" : "",
-            state: state.datasets === null ? "读取中…" : (dsListData.length ? (dsListData.length + " 个数据集") : "尚未创建"),
+            state: state.datasets === null ? bi("读取中…", "Loading…") : (dsListData.length ? bi(dsListData.length + " 个数据集", dsListData.length + (dsListData.length === 1 ? " dataset" : " datasets")) : bi("尚未创建", "None yet")),
           },
           {
             href: "#/train",
-            name: "模型训练",
+            name: bi("模型训练", "Training"),
             dot: trainRunning ? "blue" : (e && e.ready ? "green" : (e ? "amber" : "")),
-            state: trainRunning ? ("训练中 " + (t.percent || 0) + "%") : (e ? (e.ready ? "环境就绪" : "需安装 TF") : "检测中…"),
+            state: trainRunning ? bi("训练中 " + (t.percent || 0) + "%", "Training " + (t.percent || 0) + "%") : (e ? (e.ready ? bi("环境就绪", "Env ready") : bi("需安装 TF", "Needs TF")) : bi("检测中…", "Checking…")),
           },
           {
             href: "#/deploy",
-            name: "端侧部署",
+            name: bi("端侧部署", "Deploy"),
             dot: hasExport ? "green" : "",
-            state: hasExport ? "已有模型包" : "手机手动导入",
+            state: hasExport ? bi("已有模型包", "Bundle ready") : bi("手机手动导入", "Manual import"),
           },
           {
             href: "#/hardware",
-            name: "硬件联动",
+            name: bi("硬件联动", "Hardware"),
             dot: h && h.connected ? (h.simulated ? "amber" : "green") : "",
-            state: h && h.connected ? (h.simulated ? "软件模拟" : "已连接") : "离线",
+            state: h && h.connected ? (h.simulated ? bi("软件模拟", "Simulated") : bi("已连接", "Connected")) : bi("离线", "Offline"),
           },
           {
             href: "#/performance",
-            name: "性能分析",
+            name: bi("性能分析", "Performance"),
             dot: p && p.running ? "blue" : (p && p.has_record ? "green" : ""),
-            state: p && p.running ? "采样中" : (p && p.has_record ? "已有记录" : "待采样"),
+            state: p && p.running ? bi("采样中", "Sampling") : (p && p.has_record ? bi("已有记录", "Recorded") : bi("待采样", "Idle")),
           },
         ];
 
@@ -357,40 +358,39 @@
             "</a>";
         }).join("");
 
-        // 推导真实、诚实、不强迫顺序的“可执行下一步”
         var summary = "";
         var ctaLabel = "";
         var ctaHref = "";
         if (trainRunning) {
-          summary = "后台训练任务正在执行（" + (t.percent || 0) + "%），可查看实时曲线与日志。";
-          ctaLabel = "查看训练进度";
+          summary = bi("后台训练任务正在执行（" + (t.percent || 0) + "%），可查看实时曲线与日志。", "Background training is running (" + (t.percent || 0) + "%). Inspect live loss curves and logs.");
+          ctaLabel = bi("查看训练进度", "View Training");
           ctaHref = "#/train";
         } else if (p && p.running) {
-          summary = "性能采样正在运行，保持当前推流稳定以获得准确传输口径。";
-          ctaLabel = "查看采样";
+          summary = bi("性能采样正在运行，保持当前推流稳定以获得准确传输口径。", "Performance sampling is active. Keep the camera scene steady for consistent transport metrics.");
+          ctaLabel = bi("查看采样", "View Sampling");
           ctaHref = "#/performance";
         } else if (phoneOnline) {
-          summary = "旧手机 " + (d.device || d.host) + " 正在推流，可直接测试 5 种 OpenCV 视觉模式或前往采集样本。";
-          ctaLabel = "打开视觉实验室";
+          summary = bi("旧手机 " + (d.device || d.host) + " 正在推流，可直接测试 5 种 OpenCV 视觉模式或前往采集样本。", "Phone " + (d.device || d.host) + " is streaming. Test all 5 OpenCV modes in Vision Lab or capture dataset samples.");
+          ctaLabel = bi("打开视觉实验室", "Open Vision Lab");
           ctaHref = "#/lab";
         } else if (hasExport) {
-          summary = "检测到已导出的 TFLite 模型包，可按指南手动导入手机 App 执行本地离线推理。";
-          ctaLabel = "查看部署步骤";
+          summary = bi("检测到已导出的 TFLite 模型包，可按指南手动导入手机 App 执行本地离线推理。", "Exported TFLite bundle detected. Follow the guide to manually import it into the Android app for offline inference.");
+          ctaLabel = bi("查看部署步骤", "Deployment Steps");
           ctaHref = "#/deploy";
         } else if (dsListData.length > 0) {
-          summary = "当前未连接旧手机；本机已有 " + dsListData.length + " 个数据集，可先在右侧连接手机，或直接进入视觉实验室用本地示例图演练算法。";
-          ctaLabel = "管理设备 / 连接";
+          summary = bi("当前未连接旧手机；本机已有 " + dsListData.length + " 个数据集，可先在右侧连接手机，或直接进入视觉实验室用本地示例图演练算法。", "No phone connected; " + dsListData.length + " local dataset(s) found. Connect a phone on the right or practice filters offline in Vision Lab.");
+          ctaLabel = bi("管理设备 / 连接", "Manage Devices");
           ctaHref = "#/devices";
         } else {
-          summary = "当前未连接旧手机。可在右侧输入手机局域网 IP 建立推流，或无需硬件直接在视觉实验室加载本地示例图体验滤波。";
-          ctaLabel = "打开视觉实验室";
+          summary = bi("当前未连接旧手机。可在右侧输入手机局域网 IP 建立推流，或无需硬件直接在视觉实验室加载本地示例图体验滤波。", "No phone connected yet. Enter your phone's LAN IP on the right, or load the built-in sample image in Vision Lab without hardware.");
+          ctaLabel = bi("打开视觉实验室", "Open Vision Lab");
           ctaHref = "#/lab";
         }
 
         nextStrip.innerHTML =
           '<span class="wb-next-strip__text">' +
             statusDot(trainRunning || (p && p.running) ? "blue" : (phoneOnline ? "green" : "")) +
-            "<strong>可执行下一步</strong>" +
+            "<strong>" + esc(bi("可执行下一步", "Recommended Next Step")) + "</strong>" +
             '<span class="truncate">' + esc(summary) + "</span>" +
           "</span>" +
           '<a class="btn btn-secondary btn-xs" href="' + ctaHref + '">' + esc(ctaLabel) + "</a>";
@@ -403,115 +403,115 @@
         var p = state.perf;
 
         var devDot = "";
-        var devBadge = '<span class="badge badge-neutral">离线</span>';
-        var devSub = "未建立局域网 MJPEG 会话 · 默认端口 8080";
-        var devMetric = "— 未采集";
+        var devBadge = '<span class="badge badge-neutral">' + esc(bi("离线", "Offline")) + "</span>";
+        var devSub = bi("未建立局域网 MJPEG 会话 · 默认端口 8080", "No active LAN MJPEG session · Default port 8080");
+        var devMetric = bi("— 未采集", "— Not collected");
         if (d && d.connected) {
           if (d.state === "Streaming" && !d.frame_stale) {
             devDot = "green";
-            devBadge = '<span class="badge badge-success">推流中</span>';
+            devBadge = '<span class="badge badge-success">' + esc(bi("推流中", "Streaming")) + "</span>";
           } else if (d.state === "Error") {
             devDot = "red";
-            devBadge = '<span class="badge badge-danger">连接异常</span>';
+            devBadge = '<span class="badge badge-danger">' + esc(bi("连接异常", "Error")) + "</span>";
           } else {
             devDot = "amber";
-            devBadge = '<span class="badge badge-warning">' + esc(d.frame_stale ? "画面中断" : (d.state_label || d.state)) + "</span>";
+            devBadge = '<span class="badge badge-warning">' + esc(d.frame_stale ? bi("画面中断", "Stalled") : trState(d.state, d.state_label)) + "</span>";
           }
-          devSub = (d.device || "Android 终端") + " · " + (d.host || "") + ":" + (d.port || 8080) +
+          devSub = (d.device || bi("Android 终端", "Android Device")) + " · " + (d.host || "") + ":" + (d.port || 8080) +
             (d.width && d.height ? (" · " + d.width + "×" + d.height) : "");
-          devMetric = d.receive_fps !== null && d.receive_fps !== undefined ? (d.receive_fps + " fps") : "— 未采集";
+          devMetric = d.receive_fps !== null && d.receive_fps !== undefined ? (d.receive_fps + " fps") : bi("— 未采集", "— Not collected");
         }
 
         var hwDot = h && h.connected ? (h.simulated ? "amber" : "green") : "";
         var hwBadge = h && h.connected
-          ? (h.simulated ? '<span class="badge badge-warning">软件模拟</span>' : '<span class="badge badge-success">真实控制器</span>')
-          : '<span class="badge badge-neutral">离线</span>';
+          ? (h.simulated ? '<span class="badge badge-warning">' + esc(bi("软件模拟", "Simulated")) + "</span>" : '<span class="badge badge-success">' + esc(bi("真实控制器", "Real Controller")) + "</span>")
+          : '<span class="badge badge-neutral">' + esc(bi("离线", "Offline")) + "</span>";
         var hwSub = h && h.connected
-          ? (h.simulated ? "软件模拟链路（不驱动真实硬件 LED）" : (h.host + ":" + h.port + " · 目标 " + (h.target || "led0")))
-          : "ESP32 局域网控制器（:8081），也支持无硬件软件模拟";
+          ? (h.simulated ? bi("软件模拟链路（不驱动真实硬件 LED）", "Software simulation (does not drive physical LEDs)") : (h.host + ":" + h.port + " · " + bi("目标 ", "Target ") + (h.target || "led0")))
+          : bi("ESP32 局域网控制器（:8081），也支持无硬件软件模拟", "LAN ESP32 controller (:8081), or built-in software simulator");
 
-        var trState = (t && t.state) || "idle";
-        var trDot = trState === "running" || trState === "cancelling" ? "blue"
-          : (trState === "done" ? "green" : (trState === "error" ? "red" : ""));
+        var trStateVal = (t && t.state) || "idle";
+        var trDot = trStateVal === "running" || trStateVal === "cancelling" ? "blue"
+          : (trStateVal === "done" ? "green" : (trStateVal === "error" ? "red" : ""));
         var trMap = {
-          idle: ["badge-neutral", "空闲"],
-          running: ["badge-info", "训练中 " + ((t && t.percent) || 0) + "%"],
-          cancelling: ["badge-warning", "取消中"],
-          done: ["badge-success", "已完成"],
-          cancelled: ["badge-warning", "已取消"],
-          error: ["badge-danger", "失败"],
+          idle: ["badge-neutral", bi("空闲", "Idle")],
+          running: ["badge-info", bi("训练中 ", "Training ") + ((t && t.percent) || 0) + "%"],
+          cancelling: ["badge-warning", bi("取消中", "Cancelling")],
+          done: ["badge-success", bi("已完成", "Completed")],
+          cancelled: ["badge-warning", bi("已取消", "Cancelled")],
+          error: ["badge-danger", bi("失败", "Failed")],
         };
-        var trInfo = trMap[trState] || ["badge-neutral", trState];
-        var trSub = trState === "running"
-          ? ("数据集 " + (t.dataset_name || "—") + " · Epoch " + (t.epoch || 0) + "/" + (t.total_epochs || 0))
+        var trInfo = trMap[trStateVal] || ["badge-neutral", trStateVal];
+        var trSub = trStateVal === "running"
+          ? (bi("数据集 ", "Dataset ") + (t.dataset_name || "—") + " · Epoch " + (t.epoch || 0) + "/" + (t.total_epochs || 0))
           : (state.env && !state.env.ready
-              ? "未安装 TensorFlow（仅影响模型训练与导出，预览与采集不受影响）"
-              : "本地后台线程就绪，支持 MobileNetV3Small 迁移学习");
+              ? bi("未安装 TensorFlow（仅影响模型训练与导出，预览与采集不受影响）", "TensorFlow not installed (affects training/export only; live preview and capture work normally)")
+              : bi("本地后台线程就绪，支持 MobileNetV3Small 迁移学习", "Local background worker ready for MobileNetV3Small transfer learning"));
 
         var pfPhase = (p && p.phase) || "idle";
         var pfDot = p && p.running ? "blue" : (pfPhase === "finished" ? "green" : "");
         var pfBadge = p && p.running
-          ? '<span class="badge badge-info">' + (pfPhase === "warmup" ? "预热中" : "采样中") + "</span>"
-          : (pfPhase === "finished" ? '<span class="badge badge-success">已有记录</span>' : '<span class="badge badge-neutral">空闲</span>');
+          ? '<span class="badge badge-info">' + esc(pfPhase === "warmup" ? bi("预热中", "Warmup") : bi("采样中", "Sampling")) + "</span>"
+          : (pfPhase === "finished" ? '<span class="badge badge-success">' + esc(bi("已有记录", "Recorded")) + "</span>" : '<span class="badge badge-neutral">' + esc(bi("空闲", "Idle")) + "</span>");
         var pfSub = p && p.running
-          ? ("采样进行中 " + PVL.formatTime(p.elapsed) + " / " + PVL.formatTime(p.total))
-          : (pfPhase === "finished" ? "已完成实测采样，可导出 CSV / 摘要 / JSON" : "连接手机后按“预热 → 固定时长”统计真实传输帧率");
+          ? (bi("采样进行中 ", "Sampling in progress ") + PVL.formatTime(p.elapsed) + " / " + PVL.formatTime(p.total))
+          : (pfPhase === "finished" ? bi("已完成实测采样，可导出 CSV / 摘要 / JSON", "Measured run complete; export CSV / summary / JSON") : bi("连接手机后按“预热 → 固定时长”统计真实传输帧率", "Connect a phone to record measured transport FPS after warmup"));
 
         nodesList.innerHTML =
           '<div class="ws-row ws-row--interactive" data-href="#/devices" data-ctx="phone">' +
             '<span class="ws-row__lead">' + ico("smartphone", 15) + "</span>" +
             '<span class="ws-row__main">' +
-              '<span class="ws-row__title-line">' + statusDot(devDot) + '<span class="ws-row__title">Android 旧手机视觉终端</span>' + devBadge + "</span>" +
+              '<span class="ws-row__title-line">' + statusDot(devDot) + '<span class="ws-row__title">' + esc(bi("Android 旧手机视觉终端", "Repurposed Android Vision Node")) + "</span>" + devBadge + "</span>" +
               '<span class="ws-row__sub">' + esc(devSub) + "</span>" +
             "</span>" +
             '<span class="ws-row__meta">' +
               '<span class="mono">' + esc(devMetric) + "</span>" +
-              '<a class="btn btn-secondary btn-xs" href="#/lab">视觉实验</a>' +
+              '<a class="btn btn-secondary btn-xs" href="#/lab">' + esc(bi("视觉实验", "Vision Lab")) + "</a>" +
             "</span>" +
           "</div>" +
 
           '<div class="ws-row ws-row--interactive" data-href="#/hardware">' +
             '<span class="ws-row__lead">' + ico("plug", 15) + "</span>" +
             '<span class="ws-row__main">' +
-              '<span class="ws-row__title-line">' + statusDot(hwDot) + '<span class="ws-row__title">ESP32 硬件控制器</span>' + hwBadge + "</span>" +
+              '<span class="ws-row__title-line">' + statusDot(hwDot) + '<span class="ws-row__title">' + esc(bi("ESP32 硬件控制器", "ESP32 Hardware Controller")) + "</span>" + hwBadge + "</span>" +
               '<span class="ws-row__sub">' + esc(hwSub) + "</span>" +
             "</span>" +
             '<span class="ws-row__meta">' +
               '<span class="mono">' + esc(h && h.connected && !h.simulated ? (h.host + ":" + h.port) : "—") + "</span>" +
-              '<a class="btn btn-ghost btn-xs" href="#/hardware">管理</a>' +
+              '<a class="btn btn-ghost btn-xs" href="#/hardware">' + esc(bi("管理", "Manage")) + "</a>" +
             "</span>" +
           "</div>" +
 
           '<div class="ws-row ws-row--interactive" data-href="#/train">' +
             '<span class="ws-row__lead">' + ico("cpu", 15) + "</span>" +
             '<span class="ws-row__main">' +
-              '<span class="ws-row__title-line">' + statusDot(trDot) + '<span class="ws-row__title">本地模型训练引擎</span><span class="badge ' + trInfo[0] + '">' + esc(trInfo[1]) + "</span></span>" +
+              '<span class="ws-row__title-line">' + statusDot(trDot) + '<span class="ws-row__title">' + esc(bi("本地模型训练引擎", "Local Model Training Engine")) + '</span><span class="badge ' + trInfo[0] + '">' + esc(trInfo[1]) + "</span></span>" +
               '<span class="ws-row__sub">' + esc(trSub) + "</span>" +
             "</span>" +
-            '<span class="ws-row__meta"><a class="btn btn-ghost btn-xs" href="#/train">打开</a></span>' +
+            '<span class="ws-row__meta"><a class="btn btn-ghost btn-xs" href="#/train">' + esc(bi("打开", "Open")) + "</a></span>" +
           "</div>" +
 
           '<div class="ws-row ws-row--interactive" data-href="#/performance">' +
             '<span class="ws-row__lead">' + ico("activity", 15) + "</span>" +
             '<span class="ws-row__main">' +
-              '<span class="ws-row__title-line">' + statusDot(pfDot) + '<span class="ws-row__title">传输性能采样任务</span>' + pfBadge + "</span>" +
+              '<span class="ws-row__title-line">' + statusDot(pfDot) + '<span class="ws-row__title">' + esc(bi("传输性能采样任务", "Transport Performance Sampler")) + "</span>" + pfBadge + "</span>" +
               '<span class="ws-row__sub">' + esc(pfSub) + "</span>" +
             "</span>" +
-            '<span class="ws-row__meta"><a class="btn btn-ghost btn-xs" href="#/performance">查看</a></span>' +
+            '<span class="ws-row__meta"><a class="btn btn-ghost btn-xs" href="#/performance">' + esc(bi("查看", "Inspect")) + "</a></span>" +
           "</div>";
 
         if (d && d.connected) {
-          quickBadge.textContent = d.state === "Streaming" ? "在线" : (d.state_label || "连接中");
+          quickBadge.textContent = d.state === "Streaming" ? bi("在线", "Online") : trState(d.state, d.state_label || "连接中");
           quickBadge.className = "badge " + (d.state === "Streaming" ? "badge-success" : "badge-warning");
           disconnectBtn.disabled = false;
-          connectBtn.textContent = "重新连接";
+          connectBtn.textContent = bi("重新连接", "Reconnect");
           if (d.host && !hostInput.value) hostInput.value = d.host;
           if (d.port) portInput.value = String(d.port);
         } else {
-          quickBadge.textContent = "离线";
+          quickBadge.textContent = bi("离线", "Offline");
           quickBadge.className = "badge badge-neutral";
           disconnectBtn.disabled = true;
-          connectBtn.textContent = "连接终端";
+          connectBtn.textContent = bi("连接终端", "Connect Device");
         }
         renderPipelineAndNext();
       }
@@ -519,21 +519,21 @@
       function renderDatasets() {
         if (state.datasetsError) {
           dsCount.textContent = "!";
-          dsMeta.textContent = "数据集读取异常";
-          dsList.innerHTML = '<div class="ws-empty-row"><span>读取本机数据集失败：' + esc(state.datasetsError) + "</span></div>";
+          dsMeta.textContent = bi("数据集读取异常", "Dataset load error");
+          dsList.innerHTML = '<div class="ws-empty-row"><span>' + esc(bi("读取本机数据集失败：", "Failed to read local datasets: ")) + esc(state.datasetsError) + "</span></div>";
           return;
         }
         var list = Array.isArray(state.datasets) ? state.datasets : [];
         dsCount.textContent = String(list.length);
         dsMeta.textContent = list.length
-          ? ("本机数据集 " + list.length + " 个" + (state.currentDs && state.currentDs.opened ? (" · 当前打开 " + state.currentDs.name) : ""))
-          : "本机暂无数据集";
+          ? (bi("本机数据集 " + list.length + " 个", list.length + " local dataset(s)") + (state.currentDs && state.currentDs.opened ? (bi(" · 当前打开 ", " · Active: ") + state.currentDs.name) : ""))
+          : bi("本机暂无数据集", "No local datasets yet");
 
         if (!list.length) {
           dsList.innerHTML =
             '<div class="ws-empty-row">' +
-              "<span>本机尚未创建数据集。进入数据集工作区可按类别与批次采集样本。</span>" +
-              '<a class="btn btn-secondary btn-xs" href="#/dataset">' + ico("plus", 12) + " 创建数据集</a>" +
+              "<span>" + esc(bi("本机尚未创建数据集。进入数据集工作区可按类别与批次采集样本。", "No datasets created yet. Open Dataset Workspace to organize classes and capture batches.")) + "</span>" +
+              '<a class="btn btn-secondary btn-xs" href="#/dataset">' + ico("plus", 12) + " " + esc(bi("创建数据集", "New Dataset")) + "</a>" +
             "</div>";
         } else {
           dsList.innerHTML = list.slice(0, 6).map(function (item) {
@@ -543,14 +543,14 @@
               '<span class="ws-row__main">' +
                 '<span class="ws-row__title-line">' +
                   '<span class="ws-row__title">' + esc(item.name) + "</span>" +
-                  (isOpen ? '<span class="badge badge-info">当前打开</span>' : "") +
+                  (isOpen ? '<span class="badge badge-info">' + esc(bi("当前打开", "Active")) + "</span>" : "") +
                 "</span>" +
                 '<span class="ws-row__sub mono">' + esc(item.root) + "</span>" +
               "</span>" +
               '<span class="ws-row__meta">' +
-                '<span class="mono">' + esc(String(item.classes)) + " 类 · " + esc(String(item.samples)) + " 样本</span>" +
+                '<span class="mono">' + esc(String(item.classes)) + " " + esc(bi("类", item.classes === 1 ? "class" : "classes")) + " · " + esc(String(item.samples)) + " " + esc(bi("样本", item.samples === 1 ? "sample" : "samples")) + "</span>" +
                 '<button class="btn btn-secondary btn-xs" type="button" data-open-ds="' + esc(item.root) + '">' +
-                  (isOpen ? "进入工作区" : "打开") + "</button>" +
+                  esc(isOpen ? bi("进入工作区", "Open Workspace") : bi("打开", "Open")) + "</button>" +
               "</span>" +
             "</div>";
           }).join("");
@@ -565,21 +565,21 @@
               '<span class="ws-row__lead">' + ico("download", 14) + "</span>" +
               '<span class="ws-row__main">' +
                 '<span class="ws-row__title-line">' +
-                  '<span class="ws-row__title">最近模型产物：' + esc(pkgName || lr.dataset_name || "训练输出") + "</span>" +
+                  '<span class="ws-row__title">' + esc(bi("最近模型产物：", "Latest Model Artifact: ")) + esc(pkgName || lr.dataset_name || bi("训练输出", "Training Output")) + "</span>" +
                   '<span class="badge ' + (lr.export_state === "done" ? "badge-success" : "badge-neutral") + '">' +
-                    (lr.export_state === "done" ? "已导出 TFLite" : "未导出") + "</span>" +
+                    esc(lr.export_state === "done" ? bi("已导出 TFLite", "TFLite Exported") : bi("未导出", "Not Exported")) + "</span>" +
                 "</span>" +
                 '<span class="ws-row__sub mono">' + esc(pkg || lr.output_dir) + "</span>" +
               "</span>" +
               '<span class="ws-row__meta">' +
-                (pkg ? '<button class="btn btn-ghost btn-xs" type="button" id="wb-copy-pkg">复制路径</button>' : "") +
-                '<a class="btn btn-secondary btn-xs" href="#/deploy">部署指南</a>' +
+                (pkg ? '<button class="btn btn-ghost btn-xs" type="button" id="wb-copy-pkg">' + esc(bi("复制路径", "Copy Path")) + "</button>" : "") +
+                '<a class="btn btn-secondary btn-xs" href="#/deploy">' + esc(bi("部署指南", "Deploy Guide")) + "</a>" +
               "</span>" +
             "</div>";
           var copyBtn = lastRunSlot.querySelector("#wb-copy-pkg");
           if (copyBtn) {
             copyBtn.addEventListener("click", function () {
-              if (PVL.copyText) PVL.copyText(pkg, "模型包路径已复制");
+              if (PVL.copyText) PVL.copyText(pkg, bi("模型包路径已复制", "Bundle path copied"));
             });
           }
         } else {
@@ -591,28 +591,27 @@
       function renderEnv() {
         var e = state.env;
         if (!e) {
-          envMeta.textContent = "训练环境未知";
+          envMeta.textContent = bi("训练环境未知", "Training runtime unknown");
           runtimeKv.innerHTML =
             '<div class="wb-kv__row"><span class="wb-kv__k">TensorFlow</span><span class="wb-kv__v">—</span></div>' +
-            '<div class="wb-kv__row"><span class="wb-kv__k">数据隐私</span><span class="wb-kv__v">纯本地 · 无遥测</span></div>' +
-            '<div class="wb-kv__row"><span class="wb-kv__k">服务地址</span><span class="wb-kv__v">127.0.0.1</span></div>';
+            '<div class="wb-kv__row"><span class="wb-kv__k">' + esc(bi("数据隐私", "Privacy")) + '</span><span class="wb-kv__v">' + esc(bi("纯本地 · 无遥测", "Local-only · No telemetry")) + "</span></div>" +
+            '<div class="wb-kv__row"><span class="wb-kv__k">' + esc(bi("服务地址", "Bind Host")) + '</span><span class="wb-kv__v">127.0.0.1</span></div>';
           return;
         }
         envMeta.textContent = e.ready
-          ? ("TensorFlow " + (e.tensorflow_version || "") + (e.gpu ? " · GPU 就绪" : " · CPU 模式"))
-          : "未安装训练依赖（预览与采集可用）";
+          ? ("TensorFlow " + (e.tensorflow_version || "") + (e.gpu ? bi(" · GPU 就绪", " · GPU ready") : bi(" · CPU 模式", " · CPU mode")))
+          : bi("未安装训练依赖（预览与采集可用）", "Training deps missing (preview & capture available)");
 
         runtimeKv.innerHTML =
           '<div class="wb-kv__row"><span class="wb-kv__k">TensorFlow</span><span class="wb-kv__v">' +
-            (e.tensorflow ? esc(e.tensorflow_version || "已安装") : '<span style="color:var(--status-amber)">未安装</span>') + "</span></div>" +
-          '<div class="wb-kv__row"><span class="wb-kv__k">计算后端</span><span class="wb-kv__v">' +
+            (e.tensorflow ? esc(e.tensorflow_version || bi("已安装", "Installed")) : '<span style="color:var(--status-amber)">' + esc(bi("未安装", "Not installed")) + "</span>") + "</span></div>" +
+          '<div class="wb-kv__row"><span class="wb-kv__k">' + esc(bi("计算后端", "Compute")) + '</span><span class="wb-kv__v">' +
             (e.gpu ? esc((e.gpu_devices || []).join(", ")) : "CPU") + "</span></div>" +
-          '<div class="wb-kv__row"><span class="wb-kv__k">数据隐私</span><span class="wb-kv__v">纯本地 · 无遥测</span></div>' +
-          '<div class="wb-kv__row"><span class="wb-kv__k">服务地址</span><span class="wb-kv__v">127.0.0.1</span></div>';
+          '<div class="wb-kv__row"><span class="wb-kv__k">' + esc(bi("数据隐私", "Privacy")) + '</span><span class="wb-kv__v">' + esc(bi("纯本地 · 无遥测", "Local-only · No telemetry")) + "</span></div>" +
+          '<div class="wb-kv__row"><span class="wb-kv__k">' + esc(bi("服务地址", "Bind Host")) + '</span><span class="wb-kv__v">127.0.0.1</span></div>';
         renderPipelineAndNext();
       }
 
-      // 独立渐进式加载：单接口失败隔离在各自区块，不互相阻断
       function loadAll() {
         Promise.all([
           PVL.api("/api/device/status").then(function (r) { state.device = r; }).catch(function () { state.device = null; }),
@@ -661,17 +660,17 @@
         event.preventDefault();
         var connected = Boolean(state.device && state.device.connected);
         PVL.showContextMenu(event.clientX, event.clientY, [
-          { label: "打开设备管理", shortcut: "G D", action: function () { location.hash = "#/devices"; } },
-          { label: "打开视觉实验室", shortcut: "G L", action: function () { location.hash = "#/lab"; } },
+          { label: bi("打开设备管理", "Open Devices"), shortcut: "G D", action: function () { location.hash = "#/devices"; } },
+          { label: bi("打开视觉实验室", "Open Vision Lab"), shortcut: "G L", action: function () { location.hash = "#/lab"; } },
           { sep: true },
           {
-            label: "复制设备地址",
+            label: bi("复制设备地址", "Copy Device Address"),
             disabled: !connected,
             action: function () {
-              if (connected && PVL.copyText) PVL.copyText(state.device.host + ":" + state.device.port, "已复制设备地址");
+              if (connected && PVL.copyText) PVL.copyText(state.device.host + ":" + state.device.port, bi("已复制设备地址", "Device address copied"));
             },
           },
-          { label: "断开设备连接", danger: true, disabled: !connected, action: function () { disconnectBtn.click(); } },
+          { label: bi("断开设备连接", "Disconnect Device"), danger: true, disabled: !connected, action: function () { disconnectBtn.click(); } },
         ]);
       });
 
@@ -684,7 +683,7 @@
           await PVL.api("/api/datasets/open", { method: "POST", body: { root: dsRoot } });
           location.hash = "#/dataset";
         } catch (error) {
-          PVL.toast("打开数据集失败：" + PVL.describeError(error).message, "danger");
+          PVL.toast(bi("打开数据集失败：", "Failed to open dataset: ") + PVL.describeError(error).message, "danger");
           btn.disabled = false;
         }
       });
@@ -696,35 +695,35 @@
         connectErr.hidden = true;
         if (!host) {
           connectErr.hidden = false;
-          connectErr.textContent = "请输入手机局域网 IP 地址";
+          connectErr.textContent = bi("请输入手机局域网 IP 地址", "Please enter the phone's LAN IP address");
           hostInput.focus();
           return;
         }
         if (!(port >= 1 && port <= 65535)) {
           connectErr.hidden = false;
-          connectErr.textContent = "端口需在 1–65535 之间";
+          connectErr.textContent = bi("端口需在 1–65535 之间", "Port must be between 1 and 65535");
           portInput.focus();
           return;
         }
         connectBtn.disabled = true;
-        connectBtn.textContent = "握手中…";
+        connectBtn.textContent = bi("握手中…", "Connecting…");
         try {
           state.device = await PVL.api("/api/device/connect", { method: "POST", body: { host: host, port: port } });
           if (PVL.rememberPhoneAddress) PVL.rememberPhoneAddress(host + ":" + port);
-          if (PVL.log) PVL.log("ok", "device", "已从工作台连接手机 " + host + ":" + port);
-          PVL.toast("已连接 " + host + ":" + port, "success");
+          if (PVL.log) PVL.log("ok", "device", bi("已从工作台连接手机 ", "Connected phone from Workbench: ") + host + ":" + port);
+          PVL.toast(bi("已连接 ", "Connected ") + host + ":" + port, "success");
           PVL.refreshGlobalStatus();
           renderNodes();
         } catch (error) {
           var info = PVL.describeError(error);
           connectErr.hidden = false;
           connectErr.textContent = info.message;
-          if (PVL.log) PVL.log("error", "device", "工作台连接失败: " + info.message);
-          PVL.toast("连接失败：" + info.message, "danger");
+          if (PVL.log) PVL.log("error", "device", bi("工作台连接失败: ", "Workbench connect failed: ") + info.message);
+          PVL.toast(bi("连接失败：", "Connection failed: ") + info.message, "danger");
         } finally {
           if (!disposed) {
             connectBtn.disabled = false;
-            connectBtn.textContent = state.device && state.device.connected ? "重新连接" : "连接终端";
+            connectBtn.textContent = state.device && state.device.connected ? bi("重新连接", "Reconnect") : bi("连接终端", "Connect Device");
           }
         }
       });
@@ -733,12 +732,12 @@
         try {
           await PVL.api("/api/device/disconnect", { method: "POST", body: {} });
           state.device = { connected: false, state: "disconnected", state_label: "未连接" };
-          if (PVL.log) PVL.log("info", "device", "已从工作台断开手机");
-          PVL.toast("已断开手机连接", "info");
+          if (PVL.log) PVL.log("info", "device", bi("已从工作台断开手机", "Disconnected phone from Workbench"));
+          PVL.toast(bi("已断开手机连接", "Phone disconnected"), "info");
           PVL.refreshGlobalStatus();
           renderNodes();
         } catch (error) {
-          PVL.toast("断开失败：" + PVL.describeError(error).message, "danger");
+          PVL.toast(bi("断开失败：", "Disconnect failed: ") + PVL.describeError(error).message, "danger");
         }
       });
 

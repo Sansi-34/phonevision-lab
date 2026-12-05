@@ -341,8 +341,33 @@ def _build_routes() -> list:
         path = ctx.performance.export(kind)
         return {"path": path, "ok": True}
 
+    def health(ctx):
+        version = "0.1.0-alpha.1"
+        try:
+            pc_client_dir = os.path.join(
+                os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                "pc-client",
+            )
+            if pc_client_dir not in sys.path:
+                sys.path.insert(0, pc_client_dir)
+            from qt_client.version import VERSION_STR  # noqa: PLC0415
+            if VERSION_STR:
+                version = str(VERSION_STR)
+        except Exception:  # noqa: BLE001 - 版本读取失败回退已知默认值
+            pass
+        return {
+            "ok": True,
+            "service": "phonevision-lab-web",
+            "brand": "Continuum",
+            "engine": "PhoneVision Lab",
+            "version": version,
+            "release_stage": "pre-release",
+            "license": "MIT",
+            "repository": "https://github.com/Sansi-34/phonevision-lab",
+        }
+
     routes = [
-        Route("GET", r"/api/health", lambda ctx: {"ok": True, "service": "phonevision-lab-web"}),
+        Route("GET", r"/api/health", health),
         Route("GET", r"/api/device/status", device_status),
         Route("POST", r"/api/device/connect", device_connect),
         Route("POST", r"/api/device/disconnect", device_disconnect),
