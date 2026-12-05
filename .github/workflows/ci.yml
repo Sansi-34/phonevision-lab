@@ -173,14 +173,15 @@ jobs:
         run: |
           set -euo pipefail
           # 排除项：
-          #   1. 本步自身（grep 模式里的盘符反斜杠字面量 / 本机用户名）。
-          #   2. 测试文件（tests/ 里的防泄漏断言自身含本机用户名字面量，
-          #      以及 test_mjpeg_reader.py 的样例路径——均属"检查泄漏的命令"，不是泄漏）。
-          #   3. android/scripts/build_release_candidate.ps1 的 JAVA_HOME 提示文案
-          #      （C: 反斜杠 Users 示例，非真实路径）。
+          #   1. 本步自身（grep 模式里的盘符反斜杠字面量 / 本机用户名 / 公开仓库排除规则）。
+          #   2. 测试文件（pc-client/tests 与 web/tests 里的防泄漏断言与公开仓库 URL 校验）。
+          #   3. 公开 GitHub 仓库链接与源码文档示例注释。
+          #   4. android/scripts/build_release_candidate.ps1 的 JAVA_HOME 提示文案。
           FOUND=$(git grep -nE 'D:\\\\|C:\\\\Users|22917|Sansi' -- '*.py' '*.ps1' '*.kts' '*.gradle' '*.spec' '*.yml' '*.yaml' \
-            | grep -vE '^\.github/workflows/ci\.yml:.*git grep' \
-            | grep -vE '^pc-client/tests/' \
+            | grep -vE '^\.github/workflows/ci\.yml:.*(git grep|phonevision-lab)' \
+            | grep -vE '^(pc-client|web)/tests/' \
+            | grep -vE 'https://github\.com/Sansi-34/phonevision-lab' \
+            | grep -v '^pc-client/qt_client/resources\.py:.*绝对路径' \
             | grep -v '^android/scripts/build_release_candidate.ps1:.*JAVA_HOME' || true)
           if [ -n "$FOUND" ]; then
             echo "::error::检测到本机路径/用户名泄漏"
