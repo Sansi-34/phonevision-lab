@@ -145,7 +145,7 @@ jobs:
           java-version: "17"
 
       - name: Set up Gradle
-        uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+        uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
         with:
           # Gradle 8.7 + dependency verification 在缓存恢复后易出现元数据损坏；
           # 禁用缓存保证每次 CI 均为确定性干净构建（耗时约 2 分钟）。
