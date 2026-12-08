@@ -42,6 +42,22 @@
     <string name="about_open_github">打开 GitHub</string>
     <string name="about_close">关闭</string>
 
+    <!-- 相机快捷控制与旧手机省电防烧屏黑屏罩 -->
+    <string name="ctrl_lens_back">后置镜头</string>
+    <string name="ctrl_lens_front">前置镜头</string>
+    <string name="ctrl_torch_off">补光关</string>
+    <string name="ctrl_torch_on">补光开</string>
+    <string name="ctrl_torch_na">无闪光灯</string>
+    <string name="ctrl_power_save">省电黑屏</string>
+    <string name="toast_lens_switched">已切换至%1$s</string>
+    <string name="toast_lens_single">当前设备仅检测到单颗摄像头</string>
+    <string name="toast_torch_na">当前镜头不支持闪光灯补光</string>
+    <string name="toast_power_save_need_stream">请先开始推流，再开启省电黑屏罩</string>
+    <string name="veil_title">Continuum · 省电防烧屏模式</string>
+    <string name="veil_status_fmt">推流中 · %1$s fps · 已推 %2$d 帧</string>
+    <string name="veil_hint_idle">双击屏幕任意位置唤醒</string>
+    <string name="veil_hint_tap_again">再点一次立即唤醒屏幕</string>
+
     <!-- 本机 AI 推理界面 -->
     <string name="infer_title">本机 AI 推理</string>
     <string name="infer_back">返回</string>

@@ -75,6 +75,8 @@ class MjpegServer(
             .put("requestedFps", camInfo.requestedFps)
             .put("actualFps", camInfo.actualFps)
             .put("frameCount", camInfo.frameCount)
+            .put("lens", camInfo.lensFacing)
+            .put("torch", camInfo.torchEnabled)
         return newFixedLengthResponse(
             Response.Status.OK,
             "application/json",

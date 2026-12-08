@@ -8,11 +8,15 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Bundle
+import android.os.SystemClock
 import android.util.Log
+import android.view.Surface
 import android.view.View
+import android.view.WindowManager
 import android.widget.Button
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -24,20 +28,17 @@ import java.util.Locale
 /**
  * Continuum (PhoneVision Lab) — 主推流工作台界面。
  *
- * 职责：申请摄像头权限、管理相机/服务器生命周期、以暗色仪表卡片实时展示推流状态、
- * 一键复制局域网流地址、绑定“开始推流 / 停止推流”与“本机 AI 推理”入口、提供关于弹窗。
- *
- * 行为契约（与既有版本保持完全一致）：
- *   - 权限与 TextureView 就绪后只启用开始按钮，由用户主动点击推流，不自动开始。
- *   - 屏幕常亮用 FLAG_KEEP_SCREEN_ON：开始推流时设置、停止时清除。
- *   - onStop() 进入后台即停止相机和 HTTP Server；onDestroy() 做幂等清理。
- *   - IP 选择优先“名称含 wlan 的已启用网卡上的私有 IPv4”，再回退其他私有 IPv4。
+ * 职责：申请摄像头权限、管理相机/服务器生命周期、预览等比防拉伸、前后摄无缝切换、
+ * 手电筒补光热开关、旧手机省电防烧屏黑屏罩、局域网流地址一键复制与关于 Continuum 弹窗。
  */
 class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "MainActivity"
         private const val REPO_URL = "https://github.com/Sansi-34/phonevision-lab"
+        private const val DOUBLE_TAP_WINDOW_MS = 550L
+        private const val BURN_IN_SHIFT_EVERY_TICKS = 20
+        private const val POWER_SAVE_BRIGHTNESS = 0.01f
     }
 
     private enum class UiState { IDLE, READY, STARTING, STREAMING, ERROR }
@@ -49,13 +50,16 @@ class MainActivity : AppCompatActivity() {
     private lateinit var stopButton: Button
     private lateinit var inferenceModeButton: Button
 
-    // ---- Continuum 暗色工作台增强控件 ----
+    // ---- Continuum 暗色工作台与快捷控制 ----
     private lateinit var statusPill: View
     private lateinit var statusDot: View
     private lateinit var statusBadgeText: TextView
     private lateinit var aboutButton: Button
     private lateinit var previewOverlay: View
     private lateinit var previewResChip: TextView
+    private lateinit var switchLensButton: Button
+    private lateinit var torchButton: Button
+    private lateinit var powerSaveButton: Button
     private lateinit var errorBanner: TextView
     private lateinit var streamUrlText: TextView
     private lateinit var copyUrlButton: Button
@@ -63,17 +67,25 @@ class MainActivity : AppCompatActivity() {
     private lateinit var metricFramesValue: TextView
     private lateinit var metricLatencyValue: TextView
 
+    // ---- 省电防烧屏黑屏罩 ----
+    private lateinit var powerSaveOverlay: View
+    private lateinit var powerSaveContent: View
+    private lateinit var veilStatusText: TextView
+    private lateinit var veilHintText: TextView
+    private var powerSaveActive = false
+    private var savedScreenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
+    private var lastVeilTapAtMs = 0L
+    private var veilTickCount = 0
+
     // ---- 核心对象 ----
     private val frameStore = LatestFrameStore()
     private val cameraInfo = CameraInfo()
     private var cameraController: CameraController? = null
     private var mjpegServer: MjpegServer? = null
 
-    /** 当前推流状态枚举与错误信息 */
     private var uiState: UiState = UiState.IDLE
     private var lastError: String? = null
 
-    /** 每秒刷新一次状态区，让 FPS 等实时数据动起来 */
     private val refreshHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val refreshRunnable = object : Runnable {
         override fun run() {
@@ -82,7 +94,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    // ---- 权限申请 ----
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -113,6 +124,9 @@ class MainActivity : AppCompatActivity() {
         aboutButton = findViewById(R.id.aboutButton)
         previewOverlay = findViewById(R.id.previewOverlay)
         previewResChip = findViewById(R.id.previewResChip)
+        switchLensButton = findViewById(R.id.switchLensButton)
+        torchButton = findViewById(R.id.torchButton)
+        powerSaveButton = findViewById(R.id.powerSaveButton)
         errorBanner = findViewById(R.id.errorBanner)
         streamUrlText = findViewById(R.id.streamUrlText)
         copyUrlButton = findViewById(R.id.copyUrlButton)
@@ -120,11 +134,31 @@ class MainActivity : AppCompatActivity() {
         metricFramesValue = findViewById(R.id.metricFramesValue)
         metricLatencyValue = findViewById(R.id.metricLatencyValue)
 
+        powerSaveOverlay = findViewById(R.id.powerSaveOverlay)
+        powerSaveContent = findViewById(R.id.powerSaveContent)
+        veilStatusText = findViewById(R.id.veilStatusText)
+        veilHintText = findViewById(R.id.veilHintText)
+
         startButton.setOnClickListener { startStreaming() }
         stopButton.setOnClickListener { stopStreaming() }
         inferenceModeButton.setOnClickListener { openInferenceMode() }
         copyUrlButton.setOnClickListener { copyStreamUrl() }
         aboutButton.setOnClickListener { showAboutDialog() }
+        switchLensButton.setOnClickListener { onSwitchLensClicked() }
+        torchButton.setOnClickListener { onToggleTorchClicked() }
+        powerSaveButton.setOnClickListener { onEnterPowerSaveClicked() }
+        powerSaveOverlay.setOnClickListener { onVeilTapped() }
+
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (powerSaveActive) {
+                    exitPowerSaveMode()
+                } else {
+                    isEnabled = false
+                    onBackPressedDispatcher.onBackPressed()
+                }
+            }
+        })
 
         preview.surfaceTextureListener = object : android.view.TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(
@@ -132,6 +166,7 @@ class MainActivity : AppCompatActivity() {
                 width: Int,
                 height: Int,
             ) {
+                applyPreviewTransform()
                 updateStartButtonState()
             }
 
@@ -139,7 +174,9 @@ class MainActivity : AppCompatActivity() {
                 surface: android.graphics.SurfaceTexture,
                 width: Int,
                 height: Int,
-            ) = Unit
+            ) {
+                applyPreviewTransform()
+            }
 
             override fun onSurfaceTextureDestroyed(surface: android.graphics.SurfaceTexture): Boolean {
                 return true
@@ -152,27 +189,30 @@ class MainActivity : AppCompatActivity() {
         cameraInfo.deviceName = android.os.Build.MODEL
         cameraController = CameraController(this, preview, frameStore, cameraInfo)
         cameraController?.chooseSizeAndCapabilities()
+        applyPreviewTransform()
+        updateQuickControlButtons()
 
         requestCameraPermissionIfNeeded()
 
-        // 启动状态区定时刷新
         refreshHandler.post(refreshRunnable)
         refreshStatus()
     }
 
     override fun onStop() {
         super.onStop()
+        exitPowerSaveMode()
         stopStreaming()
     }
 
     override fun onDestroy() {
         refreshHandler.removeCallbacks(refreshRunnable)
+        exitPowerSaveMode()
         stopStreaming()
         super.onDestroy()
     }
 
     // =====================================================================
-    // 权限
+    // 权限与防拉伸预览
     // =====================================================================
 
     private fun requestCameraPermissionIfNeeded() {
@@ -197,6 +237,158 @@ class MainActivity : AppCompatActivity() {
             mjpegServer == null &&
                 preview.isAvailable &&
                 hasPermission()
+    }
+
+    private fun currentDisplayRotation(): Int {
+        @Suppress("DEPRECATION")
+        return windowManager.defaultDisplay?.rotation ?: Surface.ROTATION_0
+    }
+
+    private fun applyPreviewTransform() {
+        PreviewTransform.applyToTextureView(
+            preview,
+            cameraInfo.width,
+            cameraInfo.height,
+            currentDisplayRotation(),
+        )
+    }
+
+    // =====================================================================
+    // 实用推流控制：前后摄切换 / 手电筒补光 / 省电防烧屏黑屏罩
+    // =====================================================================
+
+    private fun onSwitchLensClicked() {
+        val controller = cameraController ?: return
+        if (!controller.canSwitchLens()) {
+            Toast.makeText(this, R.string.toast_lens_single, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val switched = controller.switchLens(restartIfRunning = mjpegServer != null) {
+            runOnUiThread {
+                applyPreviewTransform()
+                updateQuickControlButtons()
+                refreshStatus()
+            }
+        }
+        if (switched) {
+            applyPreviewTransform()
+            updateQuickControlButtons()
+            val lensLabel = getString(
+                if (controller.lensFacing == CameraController.LensFacing.FRONT) {
+                    R.string.ctrl_lens_front
+                } else {
+                    R.string.ctrl_lens_back
+                }
+            )
+            Toast.makeText(this, getString(R.string.toast_lens_switched, lensLabel), Toast.LENGTH_SHORT).show()
+            refreshStatus()
+        }
+    }
+
+    private fun onToggleTorchClicked() {
+        val controller = cameraController ?: return
+        if (!controller.hasFlashUnit()) {
+            Toast.makeText(this, R.string.toast_torch_na, Toast.LENGTH_SHORT).show()
+            updateQuickControlButtons()
+            return
+        }
+        val next = !controller.isTorchEnabled()
+        controller.setTorchEnabled(next)
+        updateQuickControlButtons()
+    }
+
+    private fun onEnterPowerSaveClicked() {
+        if (mjpegServer == null) {
+            Toast.makeText(this, R.string.toast_power_save_need_stream, Toast.LENGTH_SHORT).show()
+            return
+        }
+        enterPowerSaveMode()
+    }
+
+    private fun enterPowerSaveMode() {
+        if (powerSaveActive) return
+        powerSaveActive = true
+        veilTickCount = 0
+        lastVeilTapAtMs = 0L
+        savedScreenBrightness = window.attributes.screenBrightness
+        window.attributes = window.attributes.apply {
+            screenBrightness = POWER_SAVE_BRIGHTNESS
+        }
+        veilHintText.setText(R.string.veil_hint_idle)
+        powerSaveContent.translationX = 0f
+        powerSaveContent.translationY = 0f
+        powerSaveOverlay.visibility = View.VISIBLE
+        updateVeilStatus()
+    }
+
+    private fun exitPowerSaveMode() {
+        if (!powerSaveActive) return
+        powerSaveActive = false
+        powerSaveOverlay.visibility = View.GONE
+        window.attributes = window.attributes.apply {
+            screenBrightness = savedScreenBrightness
+        }
+        lastVeilTapAtMs = 0L
+    }
+
+    private fun onVeilTapped() {
+        val now = SystemClock.elapsedRealtime()
+        if (now - lastVeilTapAtMs <= DOUBLE_TAP_WINDOW_MS) {
+            exitPowerSaveMode()
+        } else {
+            lastVeilTapAtMs = now
+            veilHintText.setText(R.string.veil_hint_tap_again)
+        }
+    }
+
+    private fun updateVeilStatus() {
+        if (!powerSaveActive) return
+        val fpsText = if (cameraInfo.actualFps > 0) {
+            String.format(Locale.US, "%.1f", cameraInfo.actualFps)
+        } else {
+            getString(R.string.metric_dash)
+        }
+        veilStatusText.text = getString(R.string.veil_status_fmt, fpsText, cameraInfo.frameCount)
+
+        if (lastVeilTapAtMs > 0L && SystemClock.elapsedRealtime() - lastVeilTapAtMs > DOUBLE_TAP_WINDOW_MS) {
+            lastVeilTapAtMs = 0L
+            veilHintText.setText(R.string.veil_hint_idle)
+        }
+
+        // 每 20 秒轻微漂移文字位置，避免 OLED 静态像素烧屏
+        veilTickCount++
+        if (veilTickCount % BURN_IN_SHIFT_EVERY_TICKS == 0) {
+            val maxShiftPx = 36f * resources.displayMetrics.density
+            val (dx, dy) = PreviewTransform.burnInShiftPx(veilTickCount / BURN_IN_SHIFT_EVERY_TICKS, maxShiftPx)
+            powerSaveContent.translationX = dx
+            powerSaveContent.translationY = dy
+        }
+    }
+
+    private fun updateQuickControlButtons() {
+        val controller = cameraController
+        val isFront = controller?.lensFacing == CameraController.LensFacing.FRONT
+        switchLensButton.setText(if (isFront) R.string.ctrl_lens_front else R.string.ctrl_lens_back)
+        switchLensButton.isEnabled = controller?.canSwitchLens() == true
+
+        val hasFlash = controller?.hasFlashUnit() == true
+        val torchOn = controller?.isTorchEnabled() == true
+        torchButton.isEnabled = hasFlash
+        if (!hasFlash) {
+            torchButton.setText(R.string.ctrl_torch_na)
+            torchButton.setBackgroundResource(R.drawable.bg_btn_secondary)
+            torchButton.setTextColor(ContextCompat.getColorStateList(this, R.color.btn_secondary_text_color))
+        } else if (torchOn) {
+            torchButton.setText(R.string.ctrl_torch_on)
+            torchButton.setBackgroundResource(R.drawable.bg_btn_amber_active)
+            torchButton.setTextColor(ContextCompat.getColor(this, R.color.status_amber))
+        } else {
+            torchButton.setText(R.string.ctrl_torch_off)
+            torchButton.setBackgroundResource(R.drawable.bg_btn_secondary)
+            torchButton.setTextColor(ContextCompat.getColorStateList(this, R.color.btn_secondary_text_color))
+        }
+
+        powerSaveButton.isEnabled = mjpegServer != null
     }
 
     // =====================================================================
@@ -234,7 +426,7 @@ class MainActivity : AppCompatActivity() {
         lastError = null
         refreshStatus()
 
-        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
         mjpegServer = MjpegServer(Config.PORT, frameStore, cameraInfo).also { server ->
             try {
@@ -245,21 +437,24 @@ class MainActivity : AppCompatActivity() {
                 lastError = getString(R.string.err_http_start_failed, e.message ?: "IOException")
                 refreshStatus()
                 mjpegServer = null
-                window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 updateStartButtonState()
                 stopButton.isEnabled = false
+                updateQuickControlButtons()
                 return
             }
         }
 
         startButton.isEnabled = false
         stopButton.isEnabled = true
+        updateQuickControlButtons()
 
         cameraController?.onStateChanged = { state, message ->
             runOnUiThread {
                 when (state) {
                     CameraController.State.STREAMING -> {
                         uiState = UiState.STREAMING
+                        applyPreviewTransform()
                     }
                     CameraController.State.ERROR -> {
                         uiState = UiState.ERROR
@@ -268,6 +463,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     else -> {}
                 }
+                updateQuickControlButtons()
                 refreshStatus()
             }
         }
@@ -275,13 +471,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun stopStreaming() {
+        exitPowerSaveMode()
         mjpegServer?.stop()
         mjpegServer = null
         cameraController?.stop()
         cameraController?.onStateChanged = null
-        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         updateStartButtonState()
         stopButton.isEnabled = false
+        updateQuickControlButtons()
         uiState = if (hasPermission()) UiState.READY else UiState.IDLE
         refreshStatus()
     }
@@ -294,11 +492,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun handleCameraError() {
+        exitPowerSaveMode()
         mjpegServer?.stop()
         mjpegServer = null
-        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         updateStartButtonState()
         stopButton.isEnabled = false
+        updateQuickControlButtons()
     }
 
     // =====================================================================
@@ -343,7 +543,6 @@ class MainActivity : AppCompatActivity() {
     // =====================================================================
 
     private fun refreshStatus() {
-        // 1. 顶部动态状态胶囊
         when (uiState) {
             UiState.STREAMING -> {
                 statusPill.setBackgroundResource(R.drawable.bg_pill_green)
@@ -377,17 +576,18 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        // 2. 预览待机遮罩与分辨率胶囊
         val isActive = uiState == UiState.STREAMING || uiState == UiState.STARTING
         previewOverlay.visibility = if (isActive) View.GONE else View.VISIBLE
+        val lensShort = getString(
+            if (cameraInfo.lensFacing == "front") R.string.ctrl_lens_front else R.string.ctrl_lens_back
+        )
         val resText = if (cameraInfo.width > 0 && cameraInfo.height > 0) {
-            "${cameraInfo.width}×${cameraInfo.height} · ${cameraInfo.requestedFps}fps"
+            "$lensShort · ${cameraInfo.width}×${cameraInfo.height} · ${cameraInfo.requestedFps}fps"
         } else {
-            getString(R.string.metric_dash)
+            lensShort
         }
         previewResChip.text = resText
 
-        // 3. 错误横幅
         val err = lastError
         if (err != null) {
             errorBanner.visibility = View.VISIBLE
@@ -396,7 +596,6 @@ class MainActivity : AppCompatActivity() {
             errorBanner.visibility = View.GONE
         }
 
-        // 4. 推流地址卡片
         val ip = wifiIpAddress()
         if (ip != null) {
             streamUrlText.text = "http://$ip:${Config.PORT}/stream"
@@ -406,7 +605,6 @@ class MainActivity : AppCompatActivity() {
             streamUrlText.setTextColor(ContextCompat.getColor(this, R.color.text_tertiary))
         }
 
-        // 5. 三格遥测仪表
         val fpsText = if (cameraInfo.actualFps > 0) {
             String.format(Locale.US, "%.1f", cameraInfo.actualFps)
         } else {
@@ -431,7 +629,6 @@ class MainActivity : AppCompatActivity() {
             cameraInfo.stallMs,
         )
 
-        // 6. 底部精简诊断明细（保留原 statusText）
         val note = if (cameraInfo.resolutionNote.isNotEmpty()) " (${cameraInfo.resolutionNote})" else ""
         val diag = String.format(
             Locale.US,
@@ -444,12 +641,10 @@ class MainActivity : AppCompatActivity() {
             cameraInfo.fpsRangeHi,
         )
         statusText.text = diag
+
+        updateVeilStatus()
     }
 
-    /**
-     * 选择局域网 IP：优先“名称含 wlan 的已启用网卡”上的私有 IPv4；
-     * 找不到再回退到其他非回环私有 IPv4（排除 APIPA 169.254.x）。
-     */
     private fun wifiIpAddress(): String? {
         return try {
             val candidates = NetworkInterface.getNetworkInterfaces().toList()

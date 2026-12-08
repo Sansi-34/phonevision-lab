@@ -60,6 +60,15 @@ class CameraInfo {
     /** 分辨率降级说明；为空表示精确命中 Config.WIDTH x Config.HEIGHT */
     @Volatile var resolutionNote: String = ""
 
+    /** 当前镜头方向（"back" 或 "front"） */
+    @Volatile var lensFacing: String = "back"
+
+    /** 当前镜头是否具备闪光灯硬件 */
+    @Volatile var hasFlash: Boolean = false
+
+    /** 手电筒补光是否已开启 */
+    @Volatile var torchEnabled: Boolean = false
+
     /** minFrame 折算为毫秒，便于 UI 展示 */
     val minFrameMs: Double get() = minFrameDurationNs / 1e6
 

@@ -97,6 +97,46 @@
                 android:text="@string/infer_model_none"
                 android:textColor="@color/text_secondary"
                 android:textSize="11sp" />
+
+            <!-- 右上角镜头切换与手电筒补光悬浮小按钮 -->
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|end"
+                android:layout_margin="8dp"
+                android:orientation="horizontal">
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/inferSwitchLensButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="26dp"
+                    android:background="@drawable/bg_btn_ghost"
+                    android:minWidth="0dp"
+                    android:minHeight="0dp"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="8dp"
+                    android:stateListAnimator="@null"
+                    android:text="@string/ctrl_lens_back"
+                    android:textAllCaps="false"
+                    android:textColor="@color/btn_secondary_text_color"
+                    android:textSize="11sp" />
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/inferTorchButton"
+                    android:layout_width="wrap_content"
+                    android:layout_height="26dp"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_btn_ghost"
+                    android:minWidth="0dp"
+                    android:minHeight="0dp"
+                    android:paddingStart="8dp"
+                    android:paddingEnd="8dp"
+                    android:stateListAnimator="@null"
+                    android:text="@string/ctrl_torch_off"
+                    android:textAllCaps="false"
+                    android:textColor="@color/btn_secondary_text_color"
+                    android:textSize="11sp" />
+            </LinearLayout>
         </FrameLayout>
 
         <!-- 3. 实时预测与性能仪表卡片 -->

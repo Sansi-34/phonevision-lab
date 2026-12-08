@@ -56,6 +56,21 @@ class CameraController(
     /** 状态接口：UI 层据此切换按钮与文案 */
     enum class State { IDLE, STARTING, STREAMING, ERROR }
 
+    /** 镜头方向：支持后置与前置切换 */
+    enum class LensFacing(val apiName: String, val camera2Value: Int) {
+        BACK("back", CameraCharacteristics.LENS_FACING_BACK),
+        FRONT("front", CameraCharacteristics.LENS_FACING_FRONT),
+    }
+
+    /** 当前选用的镜头方向（默认后置） */
+    @Volatile
+    var lensFacing: LensFacing = LensFacing.BACK
+        private set
+
+    /** 是否请求开启手电筒补光 */
+    @Volatile
+    private var torchRequested: Boolean = false
+
     /** 通知 UI 状态变化；来自相机线程，UI 线程随时可能读/写这个引用 -> @Volatile */
     @Volatile
     var onStateChanged: ((State, String?) -> Unit)? = null
@@ -81,6 +96,7 @@ class CameraController(
     private var cameraManager: CameraManager? = null
     private var cameraDevice: CameraDevice? = null
     private var captureSession: CameraCaptureSession? = null
+    private var previewRequestBuilder: CaptureRequest.Builder? = null
     private var imageReader: ImageReader? = null
 
     /**
@@ -127,35 +143,138 @@ class CameraController(
     // 公开 API
     // =====================================================================
 
+    /** 检查设备是否同时拥有前后置摄像头，可用于切换镜头。 */
+    fun canSwitchLens(): Boolean {
+        return try {
+            val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+            findCameraByFacing(cm, LensFacing.BACK) != null &&
+                findCameraByFacing(cm, LensFacing.FRONT) != null
+        } catch (e: Exception) {
+            Log.w(TAG, "canSwitchLens check failed", e)
+            false
+        }
+    }
+
+    /** 当前镜头是否具备闪光灯硬件。 */
+    fun hasFlashUnit(): Boolean = info.hasFlash
+
+    /** 手电筒补光是否处于开启状态。 */
+    fun isTorchEnabled(): Boolean = info.torchEnabled
+
+    /**
+     * 开关手电筒补光（Camera2 CaptureRequest.FLASH_MODE_TORCH，兼容 API 21+，推流中热切换不中断画面）。
+     * 若当前镜头不支持闪光灯则返回 false。
+     */
+    fun setTorchEnabled(enabled: Boolean): Boolean {
+        if (enabled && !info.hasFlash) {
+            torchRequested = false
+            info.torchEnabled = false
+            return false
+        }
+        torchRequested = enabled
+        info.torchEnabled = enabled
+        val handler = cameraHandler
+        val gen = generation
+        if (isStreaming && handler != null) {
+            handler.post {
+                if (gen != generation) return@post
+                val session = captureSession ?: return@post
+                val builder = previewRequestBuilder ?: return@post
+                try {
+                    applyFlashMode(builder, enabled && info.hasFlash)
+                    session.setRepeatingRequest(builder.build(), null, handler)
+                } catch (e: Exception) {
+                    Log.w(TAG, "toggle torch failed", e)
+                    torchRequested = false
+                    info.torchEnabled = false
+                }
+            }
+        }
+        return true
+    }
+
+    /**
+     * 切换前后置摄像头。
+     * 若当前正在推流/推理且 [restartIfRunning] 为 true，则自动停旧镜头并无缝重启新镜头，
+     * 保持 MjpegServer 不断线且保留现有 [onFrameBitmap] 与 [onStateChanged] 回调。
+     */
+    fun switchLens(restartIfRunning: Boolean = true, onReady: () -> Unit = {}): Boolean {
+        val target = if (lensFacing == LensFacing.BACK) LensFacing.FRONT else LensFacing.BACK
+        val cm = try {
+            context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        } catch (_: Exception) {
+            return false
+        }
+        if (findCameraByFacing(cm, target) == null) return false
+
+        val wasRunning = isStreaming
+        val savedFrameCallback = onFrameBitmap
+        // 切换镜头先熄灭手电筒（尤其切到前置时无闪光灯）
+        torchRequested = false
+        info.torchEnabled = false
+
+        if (wasRunning) {
+            generation++
+            isStreaming = false
+            onFrameBitmap = null
+            stopCamera()
+            info.isStreaming = false
+        }
+
+        lensFacing = target
+        chooseSizeAndCapabilities()
+
+        if (wasRunning && restartIfRunning) {
+            onFrameBitmap = savedFrameCallback
+            start(onReady)
+        }
+        return true
+    }
+
     /** 从设备支持的 JPEG 尺寸里挑选与目标最接近的尺寸，写入 info */
     fun chooseSizeAndCapabilities() {
         try {
             val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-            val id = firstBackCamera(cm) ?: return
+            var id = findCameraByFacing(cm, lensFacing)
+            if (id == null) {
+                val fallback = if (lensFacing == LensFacing.BACK) LensFacing.FRONT else LensFacing.BACK
+                id = findCameraByFacing(cm, fallback)
+                if (id != null) {
+                    lensFacing = fallback
+                }
+            }
+            if (id == null) return
             val chars = cm.getCameraCharacteristics(id)
+            info.lensFacing = lensFacing.apiName
+            info.hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+            if (!info.hasFlash) {
+                torchRequested = false
+                info.torchEnabled = false
+            }
+
             val map = chars.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP) ?: return
 
             val target = Size(Config.WIDTH, Config.HEIGHT)
             val jpegSizes = map.getOutputSizes(ImageFormat.JPEG) ?: return
 
             info.resolutionNote = ""
-            var best: Size? = null
+            var bestSize: Size? = null
             var bestDeviation = Float.MAX_VALUE
 
             for (s in jpegSizes) {
                 val dev = abs(s.width.toFloat() / target.width - 1f) + abs(s.height.toFloat() / target.height - 1f)
                 if (dev < bestDeviation) {
                     bestDeviation = dev
-                    best = s
+                    bestSize = s
                 }
             }
 
-            val chosen = best
+            val chosen = bestSize
             if (chosen != null) {
                 info.width = chosen.width
                 info.height = chosen.height
-                info.minFrameDurationNs = map.getOutputMinFrameDuration(ImageFormat.JPEG, chosen) ?: 0L
-                info.stallDurationNs = map.getOutputStallDuration(ImageFormat.JPEG, chosen) ?: 0L
+                info.minFrameDurationNs = map.getOutputMinFrameDuration(ImageFormat.JPEG, chosen)
+                info.stallDurationNs = map.getOutputStallDuration(ImageFormat.JPEG, chosen)
             } else {
                 info.width = 0
                 info.height = 0
@@ -164,8 +283,6 @@ class CameraController(
             }
 
             // 记录支持的 AE FPS Range
-            // 说明：Camera2 从 API 21 起的正式字段名就是 CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES。
-            // 之前使用 CONTROL_AE_AVAILABLE_FPS_RANGES 是本代码命名错误，不是 Android SDK 后来改名。
             val ranges: Array<Range<Int>>? = chars.get(CameraCharacteristics.CONTROL_AE_AVAILABLE_TARGET_FPS_RANGES)
             info.supportedFpsRanges = if (ranges != null && ranges.isNotEmpty()) {
                 ranges.joinToString(",") { "${it.lower}-${it.upper}" }
@@ -177,16 +294,16 @@ class CameraController(
             info.fpsRangeLo = Config.TARGET_FPS
             info.fpsRangeHi = Config.TARGET_FPS
             if (ranges != null && ranges.isNotEmpty()) {
-                var best: Range<Int>? = null
+                var bestRange: Range<Int>? = null
                 var bestDiff = Int.MAX_VALUE
                 for (r in ranges) {
                     val diff = abs(r.upper - Config.TARGET_FPS) + abs(r.lower - Config.TARGET_FPS)
                     if (diff < bestDiff) {
                         bestDiff = diff
-                        best = r
+                        bestRange = r
                     }
                 }
-                best?.let {
+                bestRange?.let {
                     info.fpsRangeLo = it.lower
                     info.fpsRangeHi = it.upper
                 }
@@ -220,9 +337,11 @@ class CameraController(
             try {
                 val cm = context.getSystemService(Context.CAMERA_SERVICE) as CameraManager
                 cameraManager = cm
-                val id = firstBackCamera(cm)
+                val id = findCameraByFacing(cm, lensFacing)
+                    ?: findCameraByFacing(cm, LensFacing.BACK)
+                    ?: findCameraByFacing(cm, LensFacing.FRONT)
                 if (id == null) {
-                    fail("未找到后置摄像头")
+                    fail("未找到可用摄像头")
                     return@post
                 }
 
@@ -314,19 +433,26 @@ class CameraController(
     // 内部实现
     // =====================================================================
 
-    private fun firstBackCamera(cm: CameraManager): String? {
+    private fun findCameraByFacing(cm: CameraManager, target: LensFacing): String? {
         return try {
             val ids = cm.cameraIdList
             for (id in ids) {
                 val chars = cm.getCameraCharacteristics(id)
                 val facing = chars.get(CameraCharacteristics.LENS_FACING)
-                if (facing != null && facing == CameraCharacteristics.LENS_FACING_BACK) return id
+                if (facing != null && facing == target.camera2Value) return id
             }
             null
         } catch (e: CameraAccessException) {
             Log.e(TAG, "list cameras failed", e)
             null
         }
+    }
+
+    private fun applyFlashMode(builder: CaptureRequest.Builder, enableTorch: Boolean) {
+        builder.set(
+            CaptureRequest.FLASH_MODE,
+            if (enableTorch) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF,
+        )
     }
 
     /** 创建 CaptureSession：预览 + JPEG 双路输出 */
@@ -345,6 +471,15 @@ class CameraController(
         // 锁帧率：设置选中的 AE FPS Range（不直接改 SENSOR_FRAME_DURATION）
         builder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE, Range(info.fpsRangeLo, info.fpsRangeHi))
 
+        // 应用手电筒补光状态（若支持闪光灯）
+        val torchOn = torchRequested && info.hasFlash
+        info.torchEnabled = torchOn
+        if (info.hasFlash) {
+            applyFlashMode(builder, torchOn)
+        }
+        previewRequestBuilder = builder
+
+        @Suppress("DEPRECATION")
         camera.createCaptureSession(
             surfaces,
             object : CameraCaptureSession.StateCallback() {
@@ -485,6 +620,9 @@ class CameraController(
 
     /** 关闭并置空全部相机资源；幂等，可安全重复调用 */
     private fun stopCamera() {
+        previewRequestBuilder = null
+        torchRequested = false
+        info.torchEnabled = false
         try {
             captureSession?.close()
         } catch (e: Exception) {

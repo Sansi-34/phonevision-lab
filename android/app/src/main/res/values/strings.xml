@@ -42,6 +42,22 @@
     <string name="about_open_github">Open GitHub</string>
     <string name="about_close">Close</string>
 
+    <!-- Camera quick controls & OLED power-save veil -->
+    <string name="ctrl_lens_back">Rear Cam</string>
+    <string name="ctrl_lens_front">Front Cam</string>
+    <string name="ctrl_torch_off">Flash Off</string>
+    <string name="ctrl_torch_on">Flash On</string>
+    <string name="ctrl_torch_na">No Flash</string>
+    <string name="ctrl_power_save">Dim Screen</string>
+    <string name="toast_lens_switched">Switched to %1$s</string>
+    <string name="toast_lens_single">Only one camera available on this device</string>
+    <string name="toast_torch_na">Current camera has no flash unit</string>
+    <string name="toast_power_save_need_stream">Start streaming first to enable dim saver</string>
+    <string name="veil_title">Continuum · Power Saver</string>
+    <string name="veil_status_fmt">Live · %1$s fps · %2$d frames</string>
+    <string name="veil_hint_idle">Double-tap anywhere to wake</string>
+    <string name="veil_hint_tap_again">Tap once more to wake screen</string>
+
     <!-- Inference screen -->
     <string name="infer_title">On-Device AI Inference</string>
     <string name="infer_back">Back</string>

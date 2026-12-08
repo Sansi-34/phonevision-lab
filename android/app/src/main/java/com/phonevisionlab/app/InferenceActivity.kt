@@ -7,6 +7,7 @@ import android.graphics.Bitmap
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
+import android.view.Surface
 import android.view.TextureView
 import android.widget.Button
 import android.widget.EditText
@@ -78,6 +79,8 @@ class InferenceActivity : AppCompatActivity() {
     private lateinit var predConfidenceText: TextView
     private lateinit var predProgressBar: ProgressBar
     private lateinit var hwBadge: TextView
+    private lateinit var inferSwitchLensButton: Button
+    private lateinit var inferTorchButton: Button
 
     // ---- 相机与模型 ----
     private val frameStore = LatestFrameStore()
@@ -195,8 +198,12 @@ class InferenceActivity : AppCompatActivity() {
         predConfidenceText = findViewById(R.id.predConfidenceText)
         predProgressBar = findViewById(R.id.predProgressBar)
         hwBadge = findViewById(R.id.hwBadge)
+        inferSwitchLensButton = findViewById(R.id.inferSwitchLensButton)
+        inferTorchButton = findViewById(R.id.inferTorchButton)
 
         backButton.setOnClickListener { finish() }
+        inferSwitchLensButton.setOnClickListener { onSwitchInferLensClicked() }
+        inferTorchButton.setOnClickListener { onToggleInferTorchClicked() }
 
         // 从主界面带过来的 IP 预填
         intent.getStringExtra(EXTRA_DEVICE_HOST)?.let {
@@ -229,12 +236,15 @@ class InferenceActivity : AppCompatActivity() {
             override fun onSurfaceTextureAvailable(
                 surface: android.graphics.SurfaceTexture, width: Int, height: Int,
             ) {
+                applyInferPreviewTransform()
                 updateStartButtonState()
             }
 
             override fun onSurfaceTextureSizeChanged(
                 surface: android.graphics.SurfaceTexture, width: Int, height: Int,
-            ) = Unit
+            ) {
+                applyInferPreviewTransform()
+            }
 
             override fun onSurfaceTextureDestroyed(
                 surface: android.graphics.SurfaceTexture,
@@ -247,6 +257,8 @@ class InferenceActivity : AppCompatActivity() {
 
         cameraController = CameraController(this, preview, frameStore, cameraInfo)
         cameraController?.chooseSizeAndCapabilities()
+        applyInferPreviewTransform()
+        updateInferCameraControls()
 
         requestCameraPermissionIfNeeded()
 
@@ -554,6 +566,8 @@ class InferenceActivity : AppCompatActivity() {
 
         startButton.isEnabled = false
         stopButton.isEnabled = true
+        applyInferPreviewTransform()
+        updateInferCameraControls()
         updateInferBadge()
         appendEvent("推理已启动")
     }
@@ -574,8 +588,77 @@ class InferenceActivity : AppCompatActivity() {
         // invocation returns. Do not close the native interpreter on the UI thread.
         updateStartButtonState()
         stopButton.isEnabled = false
+        updateInferCameraControls()
         updateInferBadge()
         appendEvent("推理已停止")
+    }
+
+    private fun applyInferPreviewTransform() {
+        @Suppress("DEPRECATION")
+        val rot = windowManager.defaultDisplay?.rotation ?: Surface.ROTATION_0
+        PreviewTransform.applyToTextureView(preview, cameraInfo.width, cameraInfo.height, rot)
+    }
+
+    private fun onSwitchInferLensClicked() {
+        val controller = cameraController ?: return
+        if (!controller.canSwitchLens()) {
+            Toast.makeText(this, R.string.toast_lens_single, Toast.LENGTH_SHORT).show()
+            return
+        }
+        val running = engine != null && !inferenceStop.get()
+        val switched = controller.switchLens(restartIfRunning = running) {
+            runOnUiThread {
+                applyInferPreviewTransform()
+                updateInferCameraControls()
+            }
+        }
+        if (switched) {
+            applyInferPreviewTransform()
+            updateInferCameraControls()
+            val label = getString(
+                if (controller.lensFacing == CameraController.LensFacing.FRONT) {
+                    R.string.ctrl_lens_front
+                } else {
+                    R.string.ctrl_lens_back
+                }
+            )
+            appendEvent(getString(R.string.toast_lens_switched, label))
+        }
+    }
+
+    private fun onToggleInferTorchClicked() {
+        val controller = cameraController ?: return
+        if (!controller.hasFlashUnit()) {
+            Toast.makeText(this, R.string.toast_torch_na, Toast.LENGTH_SHORT).show()
+            updateInferCameraControls()
+            return
+        }
+        controller.setTorchEnabled(!controller.isTorchEnabled())
+        updateInferCameraControls()
+    }
+
+    private fun updateInferCameraControls() {
+        val controller = cameraController
+        val isFront = controller?.lensFacing == CameraController.LensFacing.FRONT
+        inferSwitchLensButton.setText(if (isFront) R.string.ctrl_lens_front else R.string.ctrl_lens_back)
+        inferSwitchLensButton.isEnabled = controller?.canSwitchLens() == true
+
+        val hasFlash = controller?.hasFlashUnit() == true
+        val torchOn = controller?.isTorchEnabled() == true
+        inferTorchButton.isEnabled = hasFlash
+        if (!hasFlash) {
+            inferTorchButton.setText(R.string.ctrl_torch_na)
+            inferTorchButton.setBackgroundResource(R.drawable.bg_btn_ghost)
+            inferTorchButton.setTextColor(ContextCompat.getColorStateList(this, R.color.btn_secondary_text_color))
+        } else if (torchOn) {
+            inferTorchButton.setText(R.string.ctrl_torch_on)
+            inferTorchButton.setBackgroundResource(R.drawable.bg_btn_amber_active)
+            inferTorchButton.setTextColor(ContextCompat.getColor(this, R.color.status_amber))
+        } else {
+            inferTorchButton.setText(R.string.ctrl_torch_off)
+            inferTorchButton.setBackgroundResource(R.drawable.bg_btn_ghost)
+            inferTorchButton.setTextColor(ContextCompat.getColorStateList(this, R.color.btn_secondary_text_color))
+        }
     }
 
     /**
