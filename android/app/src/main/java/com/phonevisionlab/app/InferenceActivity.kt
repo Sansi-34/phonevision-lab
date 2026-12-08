@@ -21,6 +21,7 @@ import androidx.appcompat.app.AlertDialog
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import java.util.Locale
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
@@ -68,6 +69,15 @@ class InferenceActivity : AppCompatActivity() {
     private lateinit var autoControlButton: Button
     private lateinit var stopControlButton: Button
     private lateinit var targetClassSpinner: Spinner
+
+    // ---- Continuum 暗色仪表增强控件 ----
+    private lateinit var backButton: Button
+    private lateinit var inferBadge: TextView
+    private lateinit var predModelChip: TextView
+    private lateinit var predLabelText: TextView
+    private lateinit var predConfidenceText: TextView
+    private lateinit var predProgressBar: ProgressBar
+    private lateinit var hwBadge: TextView
 
     // ---- 相机与模型 ----
     private val frameStore = LatestFrameStore()
@@ -178,6 +188,16 @@ class InferenceActivity : AppCompatActivity() {
         stopControlButton = findViewById(R.id.stopControlButton)
         targetClassSpinner = findViewById(R.id.targetClassSpinner)
 
+        backButton = findViewById(R.id.backButton)
+        inferBadge = findViewById(R.id.inferBadge)
+        predModelChip = findViewById(R.id.predModelChip)
+        predLabelText = findViewById(R.id.predLabelText)
+        predConfidenceText = findViewById(R.id.predConfidenceText)
+        predProgressBar = findViewById(R.id.predProgressBar)
+        hwBadge = findViewById(R.id.hwBadge)
+
+        backButton.setOnClickListener { finish() }
+
         // 从主界面带过来的 IP 预填
         intent.getStringExtra(EXTRA_DEVICE_HOST)?.let {
             if (it.isNotBlank()) deviceHostInput.setText(it)
@@ -233,12 +253,14 @@ class InferenceActivity : AppCompatActivity() {
         // 列出已导入模型（重启 App 后仍可选择）
         val imported = ModelPackage.listImported(this)
         if (imported.isEmpty()) {
-            statusText.text = "尚未导入模型。请点\"导入模型包\"选择 .pvlmodel.zip"
+            statusText.setText(R.string.infer_no_model)
         } else {
-            statusText.text = "已导入 ${imported.size} 个模型，选择其中一个开始推理"
+            statusText.text = getString(R.string.infer_imported_count, imported.size)
             // 默认加载最近导入的一个
             loadImportedModel(imported.last().id)
         }
+        updateInferBadge()
+        updateHardwareBadge()
     }
 
     // =====================================================================
@@ -385,10 +407,16 @@ class InferenceActivity : AppCompatActivity() {
         val cfg = ruleConfig.copy(targetClass = loaded.labels.firstOrNull() ?: "")
         ruleConfigRef = cfg
         ruleEngine = RuleEngine(cfg)
-        targetClassSpinner.adapter = ArrayAdapter(
-            this, android.R.layout.simple_spinner_dropdown_item, loaded.displayLabels)
+        val spinnerAdapter = ArrayAdapter(this, R.layout.item_spinner_dark, loaded.displayLabels)
+        spinnerAdapter.setDropDownViewResource(R.layout.item_spinner_dropdown_dark)
+        targetClassSpinner.adapter = spinnerAdapter
+        predModelChip.text = loaded.displayName
+        predLabelText.setText(R.string.infer_pred_waiting)
+        predConfidenceText.setText(R.string.metric_dash)
+        predProgressBar.progress = 0
         appendEvent("模型已加载: ${loaded.displayName}")
         updateStartButtonState()
+        updateInferBadge()
     }
 
     /** 保存可变规则配置的引用（ruleConfig 是 val，用这个引用持有最新值）。 */
@@ -428,6 +456,7 @@ class InferenceActivity : AppCompatActivity() {
         engineLoading = true
         startButton.isEnabled = false
         statusText.text = "正在初始化推理引擎…"
+        updateInferBadge()
         ioExecutor.execute {
             var failure: String? = null
             val created = try {
@@ -525,6 +554,7 @@ class InferenceActivity : AppCompatActivity() {
 
         startButton.isEnabled = false
         stopButton.isEnabled = true
+        updateInferBadge()
         appendEvent("推理已启动")
     }
 
@@ -544,6 +574,7 @@ class InferenceActivity : AppCompatActivity() {
         // invocation returns. Do not close the native interpreter on the UI thread.
         updateStartButtonState()
         stopButton.isEnabled = false
+        updateInferBadge()
         appendEvent("推理已停止")
     }
 
@@ -620,6 +651,7 @@ class InferenceActivity : AppCompatActivity() {
                         testLedOnButton.isEnabled = true
                         testLedOffButton.isEnabled = true
                         autoControlButton.isEnabled = true
+                        updateHardwareBadge()
                         appendEvent("设备已连接")
                     }
                     ControlProtocol.LinkState.ERROR -> {
@@ -629,6 +661,7 @@ class InferenceActivity : AppCompatActivity() {
                         manualCommandSucceeded = false
                         manualVerificationConfirmed = false
                         if (autoControlEnabled) stopControl()
+                        updateHardwareBadge()
                         appendEvent("设备连接异常: $message")
                     }
                     else -> {}
@@ -701,11 +734,12 @@ class InferenceActivity : AppCompatActivity() {
             autoControlEnabled = enabled
             ruleEngine?.reset()
         }
-        autoControlButton.text = if (enabled) "自动控制：已开启" else "开启自动控制（默认关）"
+        autoControlButton.setText(if (enabled) R.string.hw_btn_auto_on else R.string.hw_btn_auto_off)
         autoControlButton.isEnabled = true
         stopControlButton.isEnabled = enabled
         testLedOnButton.isEnabled = !enabled
         testLedOffButton.isEnabled = !enabled
+        updateHardwareBadge()
         appendEvent(if (enabled) "自动控制已开启" else "自动控制已关闭")
     }
 
@@ -716,10 +750,11 @@ class InferenceActivity : AppCompatActivity() {
             deviceAdapter?.cancelPending()
         }
         stopControlButton.isEnabled = false
-        autoControlButton.text = "开启自动控制（默认关）"
+        autoControlButton.setText(R.string.hw_btn_auto_off)
         val connected = deviceAdapter?.linkState() == ControlProtocol.LinkState.CONNECTED
         testLedOnButton.isEnabled = connected
         testLedOffButton.isEnabled = connected
+        updateHardwareBadge()
         appendEvent("已停止自动控制；已发送的命令可能仍由设备执行")
     }
 
@@ -777,23 +812,70 @@ class InferenceActivity : AppCompatActivity() {
         }
     }
 
+    private fun updateInferBadge() {
+        when {
+            engineLoading -> {
+                inferBadge.setBackgroundResource(R.drawable.bg_pill_amber)
+                inferBadge.setText(R.string.infer_badge_loading)
+                inferBadge.setTextColor(ContextCompat.getColor(this, R.color.status_amber))
+            }
+            engine != null && !inferenceStop.get() -> {
+                inferBadge.setBackgroundResource(R.drawable.bg_pill_green)
+                inferBadge.setText(R.string.infer_badge_running)
+                inferBadge.setTextColor(ContextCompat.getColor(this, R.color.status_green))
+            }
+            else -> {
+                inferBadge.setBackgroundResource(R.drawable.bg_pill_neutral)
+                inferBadge.setText(R.string.infer_badge_idle)
+                inferBadge.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+            }
+        }
+    }
+
+    private fun updateHardwareBadge() {
+        val connected = deviceAdapter?.linkState() == ControlProtocol.LinkState.CONNECTED
+        when {
+            autoControlEnabled -> {
+                hwBadge.setBackgroundResource(R.drawable.bg_pill_green)
+                hwBadge.setText(R.string.hw_badge_auto)
+                hwBadge.setTextColor(ContextCompat.getColor(this, R.color.status_green))
+            }
+            connected -> {
+                hwBadge.setBackgroundResource(R.drawable.bg_pill_blue)
+                hwBadge.setText(R.string.hw_badge_online)
+                hwBadge.setTextColor(ContextCompat.getColor(this, R.color.status_blue))
+            }
+            else -> {
+                hwBadge.setBackgroundResource(R.drawable.bg_pill_neutral)
+                hwBadge.setText(R.string.hw_badge_offline)
+                hwBadge.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+            }
+        }
+    }
+
     private fun refreshStatus() {
+        updateInferBadge()
+        updateHardwareBadge()
         val engine = engine ?: return
         val prediction = lastPrediction
+        if (prediction != null) {
+            val pct = (prediction.confidence * 100f).coerceIn(0f, 100f)
+            predLabelText.text = prediction.topDisplayLabel
+            predConfidenceText.text = String.format(Locale.US, "%.1f%%", pct)
+            predProgressBar.progress = pct.toInt()
+        } else {
+            predLabelText.setText(R.string.infer_pred_waiting)
+            predConfidenceText.setText(R.string.metric_dash)
+            predProgressBar.progress = 0
+        }
         val sb = StringBuilder()
         sb.append("模型: ${loadedModel?.displayName ?: "-"}\n")
-        if (prediction != null) {
-            sb.append("预测: ${prediction.topDisplayLabel} ")
-            sb.append("(${"%.1f".format(prediction.confidence * 100)}%)\n")
-        } else {
-            sb.append("预测: 等待首帧…\n")
-        }
-        sb.append("推理帧率: ${"%.1f".format(engine.measuredFps)} fps")
+        sb.append("推理帧率: ${String.format(Locale.US, "%.1f", engine.measuredFps)} fps")
         sb.append("  完成帧: ${engine.completedFrames()}")
         sb.append("  丢弃: ${engine.droppedFrames()}\n")
-        sb.append("预处理: ${"%.1f".format(engine.averagePreprocessMs())}ms  ")
-        sb.append("模型: ${"%.1f".format(engine.averageModelMs())}ms  ")
-        sb.append("后处理: ${"%.1f".format(engine.averagePostprocessMs())}ms\n")
+        sb.append("预处理: ${String.format(Locale.US, "%.1f", engine.averagePreprocessMs())}ms  ")
+        sb.append("模型: ${String.format(Locale.US, "%.1f", engine.averageModelMs())}ms  ")
+        sb.append("后处理: ${String.format(Locale.US, "%.1f", engine.averagePostprocessMs())}ms\n")
         sb.append("最近帧间隔: ${engine.lastFrameIntervalMs()}ms\n")
         val rule = ruleEngine
         if (rule != null) {

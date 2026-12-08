@@ -1,46 +1,67 @@
 package com.phonevisionlab.app
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Bundle
 import android.util.Log
+import android.view.View
+import android.widget.Button
 import android.widget.TextView
+import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.util.Locale
 
 /**
- * PhoneVision Lab — 主界面。
+ * Continuum (PhoneVision Lab) — 主推流工作台界面。
  *
- * 职责：申请摄像头权限、管理相机/服务器生命周期、把状态显示到界面、
- * 绑定“开始推流 / 停止推流”按钮、屏幕常亮。
- * 为什么这样设计：
- *   - 权限与 TextureView 就绪后只“启用开始按钮”，由用户主动点击推流，
- *     不自动开始（V0-A1 行为要求）。
+ * 职责：申请摄像头权限、管理相机/服务器生命周期、以暗色仪表卡片实时展示推流状态、
+ * 一键复制局域网流地址、绑定“开始推流 / 停止推流”与“本机 AI 推理”入口、提供关于弹窗。
+ *
+ * 行为契约（与既有版本保持完全一致）：
+ *   - 权限与 TextureView 就绪后只启用开始按钮，由用户主动点击推流，不自动开始。
  *   - 屏幕常亮用 FLAG_KEEP_SCREEN_ON：开始推流时设置、停止时清除。
- *     这不是后台推流，不引入 Foreground Service。
- *   - onStop() 进入后台即停止相机和 HTTP Server；onDestroy() 再做幂等清理。
- *   - IP 选择优先“名称含 wlan 的已启用网卡上的私有 IPv4”，再回退到其他私有 IPv4。
- * 初学者调试观察点：
- *   - 界面上不显示 IP -> 遍历逻辑没有命中 wlan 网卡，先看 logcat。
- *   - 切后台回来后推流停止了 -> 这是 onStop() 的预期行为，需用户重新点击开始。
+ *   - onStop() 进入后台即停止相机和 HTTP Server；onDestroy() 做幂等清理。
+ *   - IP 选择优先“名称含 wlan 的已启用网卡上的私有 IPv4”，再回退其他私有 IPv4。
  */
 class MainActivity : AppCompatActivity() {
 
     companion object {
         private const val TAG = "MainActivity"
+        private const val REPO_URL = "https://github.com/Sansi-34/phonevision-lab"
     }
 
-    // ---- 界面 ----
+    private enum class UiState { IDLE, READY, STARTING, STREAMING, ERROR }
+
+    // ---- 既有核心界面引用 ----
     private lateinit var preview: android.view.TextureView
     private lateinit var statusText: TextView
-    private lateinit var startButton: android.widget.Button
-    private lateinit var stopButton: android.widget.Button
+    private lateinit var startButton: Button
+    private lateinit var stopButton: Button
+    private lateinit var inferenceModeButton: Button
 
-    /** V0-B：切换到"本机 AI 推理"模式的入口按钮 */
-    private lateinit var inferenceModeButton: android.widget.Button
+    // ---- Continuum 暗色工作台增强控件 ----
+    private lateinit var statusPill: View
+    private lateinit var statusDot: View
+    private lateinit var statusBadgeText: TextView
+    private lateinit var aboutButton: Button
+    private lateinit var previewOverlay: View
+    private lateinit var previewResChip: TextView
+    private lateinit var errorBanner: TextView
+    private lateinit var streamUrlText: TextView
+    private lateinit var copyUrlButton: Button
+    private lateinit var metricFpsValue: TextView
+    private lateinit var metricFramesValue: TextView
+    private lateinit var metricLatencyValue: TextView
 
     // ---- 核心对象 ----
     private val frameStore = LatestFrameStore()
@@ -48,10 +69,8 @@ class MainActivity : AppCompatActivity() {
     private var cameraController: CameraController? = null
     private var mjpegServer: MjpegServer? = null
 
-    /** 当前推流状态文案 */
-    private var currentStateText: String = "空闲"
-
-    /** 最近一次错误信息；无错误时为 null */
+    /** 当前推流状态枚举与错误信息 */
+    private var uiState: UiState = UiState.IDLE
     private var lastError: String? = null
 
     /** 每秒刷新一次状态区，让 FPS 等实时数据动起来 */
@@ -68,13 +87,12 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         if (granted) {
-            currentStateText = "就绪"
+            uiState = UiState.READY
             lastError = null
         } else {
-            currentStateText = "错误"
-            lastError = "未获得摄像头权限，无法推流"
+            uiState = UiState.ERROR
+            lastError = getString(R.string.err_no_camera_perm)
         }
-        // 无论授予与否，都按“权限 + Surface + 未运行”统一计算按钮状态
         updateStartButtonState()
         refreshStatus()
     }
@@ -89,9 +107,24 @@ class MainActivity : AppCompatActivity() {
         stopButton = findViewById(R.id.stopButton)
         inferenceModeButton = findViewById(R.id.inferenceModeButton)
 
+        statusPill = findViewById(R.id.statusPill)
+        statusDot = findViewById(R.id.statusDot)
+        statusBadgeText = findViewById(R.id.statusBadgeText)
+        aboutButton = findViewById(R.id.aboutButton)
+        previewOverlay = findViewById(R.id.previewOverlay)
+        previewResChip = findViewById(R.id.previewResChip)
+        errorBanner = findViewById(R.id.errorBanner)
+        streamUrlText = findViewById(R.id.streamUrlText)
+        copyUrlButton = findViewById(R.id.copyUrlButton)
+        metricFpsValue = findViewById(R.id.metricFpsValue)
+        metricFramesValue = findViewById(R.id.metricFramesValue)
+        metricLatencyValue = findViewById(R.id.metricLatencyValue)
+
         startButton.setOnClickListener { startStreaming() }
         stopButton.setOnClickListener { stopStreaming() }
         inferenceModeButton.setOnClickListener { openInferenceMode() }
+        copyUrlButton.setOnClickListener { copyStreamUrl() }
+        aboutButton.setOnClickListener { showAboutDialog() }
 
         preview.surfaceTextureListener = object : android.view.TextureView.SurfaceTextureListener {
             override fun onSurfaceTextureAvailable(
@@ -99,7 +132,6 @@ class MainActivity : AppCompatActivity() {
                 width: Int,
                 height: Int,
             ) {
-                // Surface 就绪：统一按门控条件计算按钮状态，由用户主动点击开始
                 updateStartButtonState()
             }
 
@@ -130,12 +162,10 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
-        // 进入后台：停止推流，释放相机与服务器资源
         stopStreaming()
     }
 
     override fun onDestroy() {
-        // 先清理资源，再做父类清理（幂等，onStop 已停止过也没关系）
         refreshHandler.removeCallbacks(refreshRunnable)
         stopStreaming()
         super.onDestroy()
@@ -146,11 +176,10 @@ class MainActivity : AppCompatActivity() {
     // =====================================================================
 
     private fun requestCameraPermissionIfNeeded() {
-        // ContextCompat 在 API 21 上安全；直接调 checkSelfPermission 需要 API 23+
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
         ) {
-            currentStateText = "就绪"
+            uiState = UiState.READY
             lastError = null
             updateStartButtonState()
             refreshStatus()
@@ -163,10 +192,6 @@ class MainActivity : AppCompatActivity() {
         ContextCompat.checkSelfPermission(this, Manifest.permission.CAMERA) ==
             PackageManager.PERMISSION_GRANTED
 
-    /**
-     * 统一计算“开始推流”按钮可用性：
-     * 未运行 + 预览 Surface 就绪 + 摄像头权限已授予，三者同时满足才可点。
-     */
     private fun updateStartButtonState() {
         startButton.isEnabled =
             mjpegServer == null &&
@@ -179,51 +204,47 @@ class MainActivity : AppCompatActivity() {
     // =====================================================================
 
     private fun startStreaming() {
-        // 门控：权限、预览 Surface、控制器就绪、未运行，任一不满足都不启动
         if (!hasPermission()) {
-            currentStateText = "错误"
-            lastError = "缺少摄像头权限"
+            uiState = UiState.ERROR
+            lastError = getString(R.string.err_missing_camera_perm)
             refreshStatus()
             return
         }
         if (!preview.isAvailable) {
-            currentStateText = "错误"
-            lastError = "预览 Surface 未就绪"
+            uiState = UiState.ERROR
+            lastError = getString(R.string.err_surface_not_ready)
             refreshStatus()
             return
         }
         val controller = cameraController
         if (controller == null) {
-            currentStateText = "错误"
-            lastError = "相机控制器未初始化"
+            uiState = UiState.ERROR
+            lastError = getString(R.string.err_controller_uninit)
             refreshStatus()
             return
         }
         if (mjpegServer != null) {
-            currentStateText = "错误"
-            lastError = "推流已在运行"
+            uiState = UiState.ERROR
+            lastError = getString(R.string.err_already_streaming)
             refreshStatus()
             return
         }
 
-        currentStateText = "正在启动推流…"
+        uiState = UiState.STARTING
         lastError = null
         refreshStatus()
 
-        // 屏幕常亮：推流期间保持点亮
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        // 启动 HTTP 服务器
         mjpegServer = MjpegServer(Config.PORT, frameStore, cameraInfo).also { server ->
             try {
                 server.start()
             } catch (e: java.io.IOException) {
                 Log.e(TAG, "server start failed", e)
-                currentStateText = "错误"
-                lastError = "HTTP 服务启动失败：${e.message}"
+                uiState = UiState.ERROR
+                lastError = getString(R.string.err_http_start_failed, e.message ?: "IOException")
                 refreshStatus()
                 mjpegServer = null
-                // 服务器启动失败：不进入推流，恢复按钮，清除常亮
                 window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 updateStartButtonState()
                 stopButton.isEnabled = false
@@ -234,17 +255,14 @@ class MainActivity : AppCompatActivity() {
         startButton.isEnabled = false
         stopButton.isEnabled = true
 
-        // 启动相机；状态变化时更新文案，不阻塞主线程
         cameraController?.onStateChanged = { state, message ->
             runOnUiThread {
                 when (state) {
                     CameraController.State.STREAMING -> {
-                        currentStateText = "推流中"
+                        uiState = UiState.STREAMING
                     }
                     CameraController.State.ERROR -> {
-                        // 相机出错：停止服务器、恢复按钮、显示真实错误，
-                        // 不留“服务器正常但没有相机帧”的假运行状态
-                        currentStateText = "错误"
+                        uiState = UiState.ERROR
                         lastError = message
                         handleCameraError()
                     }
@@ -261,29 +279,20 @@ class MainActivity : AppCompatActivity() {
         mjpegServer = null
         cameraController?.stop()
         cameraController?.onStateChanged = null
-        // 停止推流：清除屏幕常亮
         window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         updateStartButtonState()
         stopButton.isEnabled = false
-        currentStateText = "空闲"
+        uiState = if (hasPermission()) UiState.READY else UiState.IDLE
         refreshStatus()
     }
 
-    /**
-     * V0-B：打开"本机 AI 推理"界面。
-     *
-     * 两种模式互斥：进入推理界面前先停止推流，避免两套 CaptureSession 同时
-     * 占用相机（旧手机开两路相机通常直接失败）。
-     * 当前手机 IP 一并带过去，方便用户预填控制器地址（同一网段）。
-     */
     private fun openInferenceMode() {
         stopStreaming()
-        val intent = android.content.Intent(this, InferenceActivity::class.java)
+        val intent = Intent(this, InferenceActivity::class.java)
         wifiIpAddress()?.let { intent.putExtra(InferenceActivity.EXTRA_DEVICE_HOST, it) }
         startActivity(intent)
     }
 
-    /** 相机出错后的统一处理：停服务器、恢复按钮、提示错误 */
     private fun handleCameraError() {
         mjpegServer?.stop()
         mjpegServer = null
@@ -293,28 +302,148 @@ class MainActivity : AppCompatActivity() {
     }
 
     // =====================================================================
-    // UI 辅助
+    // 便捷交互：复制流地址与关于 Continuum 弹窗
     // =====================================================================
 
-    /** 重新渲染状态区：状态 + IP + 地址 + FPS + 错误信息 */
-    private fun refreshStatus() {
-        val fpsInfo = if (cameraInfo.actualFps > 0) {
-            "%.1f".format(cameraInfo.actualFps)
-        } else {
-            "—"
+    private fun copyStreamUrl() {
+        val ip = wifiIpAddress()
+        if (ip == null) {
+            Toast.makeText(this, R.string.toast_no_ip_copy, Toast.LENGTH_SHORT).show()
+            return
         }
-        val errorLine = if (lastError != null) "\n错误: $lastError" else ""
-        statusText.text = listOf(
-            "状态: $currentStateText",
-            "IP: ${wifiIpAddress() ?: "未知"}",
-            "地址: ${streamUrl()}",
-            "分辨率: ${cameraInfo.width}x${cameraInfo.height}" +
-                (if (cameraInfo.resolutionNote.isNotEmpty()) " (${cameraInfo.resolutionNote})" else ""),
-            "请求FPS: ${cameraInfo.requestedFps}  实测FPS: $fpsInfo",
-            "帧数: ${cameraInfo.frameCount}",
-            "minFrame: ${"%.1f".format(cameraInfo.minFrameMs)}ms  stall: ${"%.1f".format(cameraInfo.stallMs)}ms",
-            "AE FPS Range: ${cameraInfo.supportedFpsRanges}  选用: ${cameraInfo.fpsRangeLo}-${cameraInfo.fpsRangeHi}",
-        ).joinToString("\n") + errorLine
+        val url = "http://$ip:${Config.PORT}/stream"
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        clipboard?.setPrimaryClip(ClipData.newPlainText("Continuum Stream URL", url))
+        Toast.makeText(this, getString(R.string.toast_copied_url, url), Toast.LENGTH_SHORT).show()
+    }
+
+    private fun showAboutDialog() {
+        val versionName = try {
+            @Suppress("DEPRECATION")
+            packageManager.getPackageInfo(packageName, 0).versionName ?: "0.2.0-alpha.1"
+        } catch (_: Exception) {
+            "0.2.0-alpha.1"
+        }
+        AlertDialog.Builder(this)
+            .setTitle(R.string.about_title)
+            .setMessage(getString(R.string.about_body, versionName))
+            .setPositiveButton(R.string.about_open_github) { _, _ ->
+                try {
+                    startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(REPO_URL)))
+                } catch (e: Exception) {
+                    Log.w(TAG, "Unable to open repository URL", e)
+                }
+            }
+            .setNegativeButton(R.string.about_close, null)
+            .show()
+    }
+
+    // =====================================================================
+    // UI 渲染
+    // =====================================================================
+
+    private fun refreshStatus() {
+        // 1. 顶部动态状态胶囊
+        when (uiState) {
+            UiState.STREAMING -> {
+                statusPill.setBackgroundResource(R.drawable.bg_pill_green)
+                statusDot.setBackgroundResource(R.drawable.dot_status_green)
+                statusBadgeText.setText(R.string.state_streaming)
+                statusBadgeText.setTextColor(ContextCompat.getColor(this, R.color.status_green))
+            }
+            UiState.STARTING -> {
+                statusPill.setBackgroundResource(R.drawable.bg_pill_amber)
+                statusDot.setBackgroundResource(R.drawable.dot_status_amber)
+                statusBadgeText.setText(R.string.state_starting)
+                statusBadgeText.setTextColor(ContextCompat.getColor(this, R.color.status_amber))
+            }
+            UiState.READY -> {
+                statusPill.setBackgroundResource(R.drawable.bg_pill_blue)
+                statusDot.setBackgroundResource(R.drawable.dot_status_blue)
+                statusBadgeText.setText(R.string.state_ready)
+                statusBadgeText.setTextColor(ContextCompat.getColor(this, R.color.status_blue))
+            }
+            UiState.ERROR -> {
+                statusPill.setBackgroundResource(R.drawable.bg_pill_red)
+                statusDot.setBackgroundResource(R.drawable.dot_status_red)
+                statusBadgeText.setText(R.string.state_error)
+                statusBadgeText.setTextColor(ContextCompat.getColor(this, R.color.status_red))
+            }
+            UiState.IDLE -> {
+                statusPill.setBackgroundResource(R.drawable.bg_pill_neutral)
+                statusDot.setBackgroundResource(R.drawable.dot_status_neutral)
+                statusBadgeText.setText(R.string.state_idle)
+                statusBadgeText.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+            }
+        }
+
+        // 2. 预览待机遮罩与分辨率胶囊
+        val isActive = uiState == UiState.STREAMING || uiState == UiState.STARTING
+        previewOverlay.visibility = if (isActive) View.GONE else View.VISIBLE
+        val resText = if (cameraInfo.width > 0 && cameraInfo.height > 0) {
+            "${cameraInfo.width}×${cameraInfo.height} · ${cameraInfo.requestedFps}fps"
+        } else {
+            getString(R.string.metric_dash)
+        }
+        previewResChip.text = resText
+
+        // 3. 错误横幅
+        val err = lastError
+        if (err != null) {
+            errorBanner.visibility = View.VISIBLE
+            errorBanner.text = err
+        } else {
+            errorBanner.visibility = View.GONE
+        }
+
+        // 4. 推流地址卡片
+        val ip = wifiIpAddress()
+        if (ip != null) {
+            streamUrlText.text = "http://$ip:${Config.PORT}/stream"
+            streamUrlText.setTextColor(ContextCompat.getColor(this, R.color.text_primary))
+        } else {
+            streamUrlText.setText(R.string.endpoint_no_ip)
+            streamUrlText.setTextColor(ContextCompat.getColor(this, R.color.text_tertiary))
+        }
+
+        // 5. 三格遥测仪表
+        val fpsText = if (cameraInfo.actualFps > 0) {
+            String.format(Locale.US, "%.1f", cameraInfo.actualFps)
+        } else {
+            getString(R.string.metric_dash)
+        }
+        metricFpsValue.text = fpsText
+        metricFpsValue.setTextColor(
+            ContextCompat.getColor(
+                this,
+                if (uiState == UiState.STREAMING) R.color.status_green else R.color.text_primary
+            )
+        )
+        metricFramesValue.text = if (cameraInfo.frameCount > 0) {
+            cameraInfo.frameCount.toString()
+        } else {
+            "0"
+        }
+        metricLatencyValue.text = String.format(
+            Locale.US,
+            "%.0f/%.0fms",
+            cameraInfo.minFrameMs,
+            cameraInfo.stallMs,
+        )
+
+        // 6. 底部精简诊断明细（保留原 statusText）
+        val note = if (cameraInfo.resolutionNote.isNotEmpty()) " (${cameraInfo.resolutionNote})" else ""
+        val diag = String.format(
+            Locale.US,
+            "IP %s · %dx%d%s · AE %d-%d fps",
+            ip ?: "—",
+            cameraInfo.width,
+            cameraInfo.height,
+            note,
+            cameraInfo.fpsRangeLo,
+            cameraInfo.fpsRangeHi,
+        )
+        statusText.text = diag
     }
 
     /**
@@ -326,7 +455,6 @@ class MainActivity : AppCompatActivity() {
             val candidates = NetworkInterface.getNetworkInterfaces().toList()
                 .filter { it.isUp && !it.isLoopback }
 
-            // 第一遍：名称含 wlan 的网卡
             val wlanAddr = candidates.asSequence()
                 .filter { it.name.contains(Config.IP_IGNORED_PREFIX, ignoreCase = true) }
                 .mapNotNull { privateIpv4(it) }
@@ -340,7 +468,6 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    /** 取该网卡上第一个私有 IPv4 地址 */
     private fun privateIpv4(nic: NetworkInterface): String? {
         return nic.inetAddresses.toList()
             .asSequence()
@@ -348,14 +475,13 @@ class MainActivity : AppCompatActivity() {
             .map { it.hostAddress }
             .filter { addr ->
                 addr != null &&
-                    !addr.startsWith("169.254.") && // APIPA
+                    !addr.startsWith("169.254.") &&
                     !addr.startsWith("0.") &&
                     isPrivateIpv4(addr)
             }
             .firstOrNull()
     }
 
-    /** 判断是否私网 IPv4（10/8、172.16/12、192.168/16） */
     private fun isPrivateIpv4(ip: String): Boolean {
         val parts = ip.split(".")
         if (parts.size != 4) return false
@@ -364,10 +490,5 @@ class MainActivity : AppCompatActivity() {
         return first == 10 ||
             (first == 172 && second in 16..31) ||
             (first == 192 && second == 168)
-    }
-
-    private fun streamUrl(): String {
-        val ip = wifiIpAddress() ?: return "http://<未取到IP>:${Config.PORT}/stream"
-        return "http://$ip:${Config.PORT}/stream"
     }
 }

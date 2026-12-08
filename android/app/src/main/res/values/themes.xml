@@ -1,13 +1,52 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  PhoneVision Lab — 应用主题。
-  职责：为 AppCompatActivity 提供兼容 Material 主题。
-  为什么这样设计：AppCompatActivity 需要继承 AppCompat/MaterialComponents 的主题，
-  不能直接使用 @android:style/Theme.Material.*（两者不兼容）。
-  Theme.MaterialComponents.DayNight.NoActionBar 满足要求且跨 API 21 稳定。
-  初学者调试观察点：若主题用错（如纯 Material），启动会崩溃或异常，
-  报错多与 AppCompat 主题检查相关，先检查这里。
+  Continuum (PhoneVision Lab) — 精致暗色主题（兼容 API 21+）
+  保持名称 Theme.PhoneVisionLab 兼容既有 Manifest 与配置约定，
+  视觉全面升级为 Continuum 深色工作台风格。
 -->
 <resources>
-    <style name="Theme.PhoneVisionLab" parent="Theme.MaterialComponents.DayNight.NoActionBar" />
+    <style name="Theme.PhoneVisionLab" parent="Theme.MaterialComponents.NoActionBar">
+        <item name="android:windowBackground">@color/bg_app</item>
+        <item name="android:statusBarColor">@color/bg_app</item>
+        <item name="android:navigationBarColor">@color/bg_app</item>
+        <item name="colorPrimary">@color/btn_ink_bg</item>
+        <item name="colorPrimaryVariant">@color/bg_surface</item>
+        <item name="colorOnPrimary">@color/btn_ink_text</item>
+        <item name="colorSecondary">@color/status_blue</item>
+        <item name="colorOnSecondary">@color/btn_ink_text</item>
+        <item name="colorSurface">@color/bg_surface</item>
+        <item name="colorOnSurface">@color/text_primary</item>
+        <item name="android:textColorPrimary">@color/text_primary</item>
+        <item name="android:textColorSecondary">@color/text_secondary</item>
+        <item name="android:textColorHint">@color/text_tertiary</item>
+        <item name="alertDialogTheme">@style/ThemeOverlay.Continuum.Dialog</item>
+    </style>
+
+    <style name="ThemeOverlay.Continuum.Dialog" parent="ThemeOverlay.MaterialComponents.Dark.ActionBar">
+        <item name="android:background">@color/bg_surface</item>
+        <item name="android:textColorPrimary">@color/text_primary</item>
+        <item name="android:textColorSecondary">@color/text_secondary</item>
+        <item name="colorAccent">@color/status_blue</item>
+        <item name="colorPrimary">@color/text_primary</item>
+    </style>
+
+    <!-- 卡片与组件文本样式 -->
+    <style name="Text.Continuum.SectionTitle" parent="TextAppearance.AppCompat.Caption">
+        <item name="android:textColor">@color/text_secondary</item>
+        <item name="android:textSize">12sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:letterSpacing">0.04</item>
+    </style>
+
+    <style name="Text.Continuum.MetricLabel" parent="TextAppearance.AppCompat.Caption">
+        <item name="android:textColor">@color/text_tertiary</item>
+        <item name="android:textSize">11sp</item>
+    </style>
+
+    <style name="Text.Continuum.MetricValue" parent="TextAppearance.AppCompat.Medium">
+        <item name="android:textColor">@color/text_primary</item>
+        <item name="android:textSize">16sp</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:fontFamily">monospace</item>
+    </style>
 </resources>

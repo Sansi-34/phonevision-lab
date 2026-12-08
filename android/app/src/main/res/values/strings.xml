@@ -1,4 +1,75 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">PhoneVision Lab</string>
+    <string name="app_name">Continuum</string>
+    <string name="brand_subtitle">Edge Vision Node</string>
+
+    <!-- Main streaming screen -->
+    <string name="state_idle">Idle</string>
+    <string name="state_ready">Ready</string>
+    <string name="state_starting">Starting…</string>
+    <string name="state_streaming">Live</string>
+    <string name="state_error">Error</string>
+
+    <string name="preview_placeholder_title">Camera Standby</string>
+    <string name="preview_placeholder_hint">Tap Start Streaming below to publish MJPEG to desktop Continuum.</string>
+    <string name="section_stream_endpoint">LAN STREAM ENDPOINT</string>
+    <string name="endpoint_no_ip">Waiting for Wi-Fi IP…</string>
+    <string name="btn_copy">Copy</string>
+    <string name="toast_copied_url">Stream URL copied: %1$s</string>
+    <string name="toast_no_ip_copy">No Wi-Fi IP detected yet</string>
+
+    <string name="metric_fps">LIVE FPS</string>
+    <string name="metric_frames">FRAMES</string>
+    <string name="metric_latency">FRAME / STALL</string>
+    <string name="metric_dash">—</string>
+
+    <string name="btn_start_stream">Start Streaming</string>
+    <string name="btn_stop_stream">Stop</string>
+    <string name="btn_open_inference">On-Device AI Inference</string>
+    <string name="btn_open_inference_sub">Import .pvlmodel.zip &amp; run offline</string>
+    <string name="btn_about">About</string>
+    <string name="status_initializing">Initializing camera node…</string>
+
+    <string name="err_no_camera_perm">Camera permission denied; streaming unavailable</string>
+    <string name="err_missing_camera_perm">Missing camera permission</string>
+    <string name="err_surface_not_ready">Preview surface not ready</string>
+    <string name="err_controller_uninit">Camera controller not initialized</string>
+    <string name="err_already_streaming">Stream is already running</string>
+    <string name="err_http_start_failed">HTTP server failed to start: %1$s</string>
+
+    <string name="about_title">About Continuum</string>
+    <string name="about_body">Continuum · Edge Vision Node\nVersion: v%1$s\nEngine: PhoneVision Lab\nLicense: MIT\n\nTurns idle Android phones into local-first Wi-Fi vision cameras and offline TFLite inference nodes. Zero cloud, zero telemetry.\n\nGitHub: https://github.com/Sansi-34/phonevision-lab</string>
+    <string name="about_open_github">Open GitHub</string>
+    <string name="about_close">Close</string>
+
+    <!-- Inference screen -->
+    <string name="infer_title">On-Device AI Inference</string>
+    <string name="infer_back">Back</string>
+    <string name="infer_badge_idle">Standby</string>
+    <string name="infer_badge_loading">Loading…</string>
+    <string name="infer_badge_running">Inferring</string>
+    <string name="infer_no_model">No model imported. Tap "Import Model Package" to select a .pvlmodel.zip.</string>
+    <string name="infer_imported_count">%1$d model(s) imported. Ready to run offline inference.</string>
+    <string name="infer_pred_waiting">Waiting for prediction…</string>
+    <string name="infer_pred_label_empty">No Active Prediction</string>
+    <string name="infer_model_none">No Model</string>
+    <string name="infer_btn_import">Import Model Package (.pvlmodel.zip)</string>
+    <string name="infer_btn_start">Start Inference</string>
+    <string name="infer_btn_stop">Stop</string>
+
+    <string name="hw_section_title">HARDWARE LINK (OPTIONAL)</string>
+    <string name="hw_badge_offline">Offline</string>
+    <string name="hw_badge_online">Connected</string>
+    <string name="hw_badge_auto">Auto Active</string>
+    <string name="hw_target_class_desc">Auto-control target class</string>
+    <string name="hw_target_class_label">Target Class</string>
+    <string name="hw_host_hint">Controller IP (e.g. 192.168.1.50)</string>
+    <string name="hw_btn_connect">Connect</string>
+    <string name="hw_btn_led_on">LED On</string>
+    <string name="hw_btn_led_off">LED Off</string>
+    <string name="hw_btn_auto_off">Enable Auto Control</string>
+    <string name="hw_btn_auto_on">Auto Control: ON</string>
+    <string name="hw_btn_stop_control">Stop Control</string>
+    <string name="hw_event_log_title">EVENT LOG</string>
+    <string name="hw_event_log_empty">No hardware events yet.</string>
 </resources>

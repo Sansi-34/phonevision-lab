@@ -1,66 +1,392 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  PhoneVision Lab — 主界面布局
-  职责：展示摄像头预览 + 推流状态信息 + 开始/停止按钮。
-  为什么这样设计：
-    - 顶部用 TextureView 承载 Camera2 的预览 Surface；下方是状态区，方便直接看到 IP/地址/FPS/错误。
-    - 没有用 RecyclerView/复杂控件，V0-A 保持简单可读。
-  初学者调试观察点：预览黑屏看 CameraController 是否正确 attach；状态区报错直接看错误文本。
+  Continuum (PhoneVision Lab) — 主推流工作台界面（精致暗色卡片体系）
+  保留所有既有核心 View ID（previewTexture / statusText / startButton / stopButton / inferenceModeButton），
+  与桌面端 Continuum Apple × Linear × Edge Studio 暗色单色视觉完全统一。
 -->
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:background="@color/bg_app"
     android:orientation="vertical"
-    android:padding="16dp">
+    android:paddingStart="16dp"
+    android:paddingTop="12dp"
+    android:paddingEnd="16dp"
+    android:paddingBottom="14dp">
 
-    <!-- 预览 -->
-    <TextureView
-        android:id="@+id/previewTexture"
-        android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1" />
-
-    <!-- 状态区 -->
-    <TextView
-        android:id="@+id/statusText"
+    <!-- 1. 顶部品牌栏：Continuum 标志 + 状态胶囊 + 关于按钮 -->
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:fontFamily="monospace"
-        android:lineSpacingExtra="3dp"
-        android:textSize="13sp"
-        android:text="正在初始化…" />
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingBottom="12dp">
 
-    <!-- 推流控制按钮 -->
+        <ImageView
+            android:id="@+id/brandLogo"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:contentDescription="@string/app_name"
+            android:src="@mipmap/ic_launcher" />
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_marginStart="10dp"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:letterSpacing="-0.01"
+                android:text="@string/app_name"
+                android:textColor="@color/text_primary"
+                android:textSize="17sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/brand_subtitle"
+                android:textColor="@color/text_tertiary"
+                android:textSize="11sp" />
+        </LinearLayout>
+
+        <!-- 动态状态胶囊 -->
+        <LinearLayout
+            android:id="@+id/statusPill"
+            android:layout_width="wrap_content"
+            android:layout_height="28dp"
+            android:background="@drawable/bg_pill_neutral"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp">
+
+            <View
+                android:id="@+id/statusDot"
+                android:layout_width="7dp"
+                android:layout_height="7dp"
+                android:background="@drawable/dot_status_neutral" />
+
+            <TextView
+                android:id="@+id/statusBadgeText"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:text="@string/state_idle"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- 关于 Continuum 入口 -->
+        <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/aboutButton"
+            android:layout_width="wrap_content"
+            android:layout_height="28dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_btn_ghost"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:paddingStart="10dp"
+            android:paddingEnd="10dp"
+            android:stateListAnimator="@null"
+            android:text="@string/btn_about"
+            android:textAllCaps="false"
+            android:textColor="@color/text_secondary"
+            android:textSize="12sp" />
+    </LinearLayout>
+
+    <!-- 2. 沉浸式暗色摄像头画布卡片 -->
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:background="@drawable/bg_preview_frame"
+        android:padding="1dp">
+
+        <TextureView
+            android:id="@+id/previewTexture"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent" />
+
+        <!-- 待机提示遮罩（开始推流后隐藏） -->
+        <LinearLayout
+            android:id="@+id/previewOverlay"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@color/bg_scrim"
+            android:gravity="center"
+            android:orientation="vertical"
+            android:padding="24dp">
+
+            <ImageView
+                android:layout_width="44dp"
+                android:layout_height="44dp"
+                android:alpha="0.88"
+                android:contentDescription="@string/app_name"
+                android:src="@mipmap/ic_launcher" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="@string/preview_placeholder_title"
+                android:textColor="@color/text_primary"
+                android:textSize="15sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:gravity="center"
+                android:text="@string/preview_placeholder_hint"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- 左上角分辨率与目标帧率浮层胶囊 -->
+        <TextView
+            android:id="@+id/previewResChip"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="top|start"
+            android:layout_margin="10dp"
+            android:background="@drawable/bg_pill_neutral"
+            android:fontFamily="monospace"
+            android:paddingStart="9dp"
+            android:paddingTop="4dp"
+            android:paddingEnd="9dp"
+            android:paddingBottom="4dp"
+            android:text="@string/metric_dash"
+            android:textColor="@color/text_secondary"
+            android:textSize="11sp" />
+    </FrameLayout>
+
+    <!-- 3. 错误提示横幅（正常时隐藏） -->
+    <TextView
+        android:id="@+id/errorBanner"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:background="@drawable/bg_card_error"
+        android:paddingStart="12dp"
+        android:paddingTop="8dp"
+        android:paddingEnd="12dp"
+        android:paddingBottom="8dp"
+        android:textColor="@color/status_red"
+        android:textSize="12sp"
+        android:visibility="gone" />
+
+    <!-- 4. 局域网推流地址卡片（一键复制给桌面端 Continuum） -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:background="@drawable/bg_card"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingStart="14dp"
+        android:paddingTop="10dp"
+        android:paddingEnd="10dp"
+        android:paddingBottom="10dp">
+
+        <LinearLayout
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1"
+            android:orientation="vertical">
+
+            <TextView
+                style="@style/Text.Continuum.SectionTitle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:text="@string/section_stream_endpoint" />
+
+            <TextView
+                android:id="@+id/streamUrlText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:ellipsize="middle"
+                android:fontFamily="monospace"
+                android:singleLine="true"
+                android:text="@string/endpoint_no_ip"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+        </LinearLayout>
+
+        <androidx.appcompat.widget.AppCompatButton
+            android:id="@+id/copyUrlButton"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:layout_marginStart="8dp"
+            android:background="@drawable/bg_btn_secondary"
+            android:minWidth="0dp"
+            android:minHeight="0dp"
+            android:paddingStart="12dp"
+            android:paddingEnd="12dp"
+            android:stateListAnimator="@null"
+            android:text="@string/btn_copy"
+            android:textAllCaps="false"
+            android:textColor="@color/btn_secondary_text_color"
+            android:textSize="12sp" />
+    </LinearLayout>
+
+    <!-- 5. 三格实时遥测仪表卡 + 技术细节行 -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="10dp"
+        android:background="@drawable/bg_card"
+        android:orientation="vertical"
+        android:padding="10dp">
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:baselineAligned="false"
+            android:orientation="horizontal">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:background="@drawable/bg_card_elevated"
+                android:orientation="vertical"
+                android:padding="8dp">
+
+                <TextView
+                    style="@style/Text.Continuum.MetricLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/metric_fps" />
+
+                <TextView
+                    android:id="@+id/metricFpsValue"
+                    style="@style/Text.Continuum.MetricValue"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="@string/metric_dash" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_card_elevated"
+                android:orientation="vertical"
+                android:padding="8dp">
+
+                <TextView
+                    style="@style/Text.Continuum.MetricLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/metric_frames" />
+
+                <TextView
+                    android:id="@+id/metricFramesValue"
+                    style="@style/Text.Continuum.MetricValue"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="@string/metric_dash" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="8dp"
+                android:layout_weight="1"
+                android:background="@drawable/bg_card_elevated"
+                android:orientation="vertical"
+                android:padding="8dp">
+
+                <TextView
+                    style="@style/Text.Continuum.MetricLabel"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/metric_latency" />
+
+                <TextView
+                    android:id="@+id/metricLatencyValue"
+                    style="@style/Text.Continuum.MetricValue"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="@string/metric_dash"
+                    android:textSize="13sp" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- 保留原 statusText ID：展示紧凑技术诊断摘要 -->
+        <TextView
+            android:id="@+id/statusText"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="8dp"
+            android:fontFamily="monospace"
+            android:lineSpacingExtra="2dp"
+            android:paddingStart="2dp"
+            android:paddingEnd="2dp"
+            android:text="@string/status_initializing"
+            android:textColor="@color/text_secondary"
+            android:textSize="11sp" />
+    </LinearLayout>
+
+    <!-- 6. 底部主控按钮区 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="12dp"
         android:orientation="horizontal">
 
-        <Button
+        <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/startButton"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
+            android:layout_height="46dp"
+            android:layout_weight="1.35"
+            android:background="@drawable/bg_btn_primary"
             android:enabled="false"
-            android:text="开始推流" />
+            android:stateListAnimator="@null"
+            android:text="@string/btn_start_stream"
+            android:textAllCaps="false"
+            android:textColor="@color/btn_primary_text_color"
+            android:textSize="14sp"
+            android:textStyle="bold" />
 
-        <Button
+        <androidx.appcompat.widget.AppCompatButton
             android:id="@+id/stopButton"
             android:layout_width="0dp"
-            android:layout_height="wrap_content"
+            android:layout_height="46dp"
+            android:layout_marginStart="10dp"
             android:layout_weight="1"
+            android:background="@drawable/bg_btn_danger"
             android:enabled="false"
-            android:text="停止推流" />
+            android:stateListAnimator="@null"
+            android:text="@string/btn_stop_stream"
+            android:textAllCaps="false"
+            android:textColor="@color/btn_danger_text_color"
+            android:textSize="14sp"
+            android:textStyle="bold" />
     </LinearLayout>
 
-    <!-- V0-B：模式切换入口（与推流互斥，点此进入本机 AI 推理） -->
-    <Button
+    <!-- 7. 模式切换入口：本机 AI 推理 -->
+    <androidx.appcompat.widget.AppCompatButton
         android:id="@+id/inferenceModeButton"
         android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:text="本机 AI 推理（导入模型）" />
+        android:layout_height="44dp"
+        android:layout_marginTop="10dp"
+        android:background="@drawable/bg_btn_secondary"
+        android:stateListAnimator="@null"
+        android:text="@string/btn_open_inference"
+        android:textAllCaps="false"
+        android:textColor="@color/btn_secondary_text_color"
+        android:textSize="14sp" />
 
 </LinearLayout>

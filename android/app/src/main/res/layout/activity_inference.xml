@@ -1,186 +1,417 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  PhoneVision Lab — 本机 AI 推理界面布局（V0-B）
-  职责：摄像头预览 + 模型/预测/性能信息 + 推理控制 + 硬件联动面板。
-  为什么这样设计：
-    - 预览占主要空间，信息区用等宽字体显示可测量的数字（帧率、耗时）。
-    - 硬件联动面板默认折叠区域独立：没有接硬件时不影响采集与推理。
-  初学者调试观察点：预测不变先看"推理帧率"是否为 0，是 0 说明推理线程没跑。
+  Continuum (PhoneVision Lab) — 本机 AI 推理与硬件联动界面（精致暗色卡片体系）
+  完整保留所有既有 View ID（含 inferenceScroll / stopControlButton 等仪器测试依赖项）。
 -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/inferenceScroll"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
+    android:background="@color/bg_app"
     android:fillViewport="true">
-<LinearLayout
-    android:layout_width="match_parent"
-    android:layout_height="wrap_content"
-    android:orientation="vertical"
-    android:padding="16dp">
-
-    <TextView
-        android:id="@+id/inferTitle"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:text="本机 AI 推理"
-        android:textSize="18sp"
-        android:textStyle="bold" />
-
-    <TextureView
-        android:id="@+id/inferPreview"
-        android:layout_width="match_parent"
-        android:layout_height="240dp"
-        android:layout_marginTop="8dp" />
-
-    <TextView
-        android:id="@+id/inferStatus"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:fontFamily="monospace"
-        android:lineSpacingExtra="3dp"
-        android:textSize="13sp"
-        android:text="未导入模型" />
-
-    <!-- 模型导入 -->
-    <Button
-        android:id="@+id/importModelButton"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="12dp"
-        android:text="导入模型包 (.pvlmodel.zip)" />
-
-    <!-- 导入进度：解压/校验/Interpreter 构造在后台线程执行，这里只显示"进行中" -->
-    <ProgressBar
-        android:id="@+id/importProgress"
-        style="?android:attr/progressBarStyleHorizontal"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="4dp"
-        android:indeterminate="true"
-        android:visibility="gone" />
-
-    <!-- 推理控制 -->
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:orientation="horizontal">
-
-        <Button
-            android:id="@+id/startInferButton"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:enabled="false"
-            android:text="开始推理" />
-
-        <Button
-            android:id="@+id/stopInferButton"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:enabled="false"
-            android:text="停止推理" />
-    </LinearLayout>
-
-    <!-- 硬件联动 -->
-    <TextView
-        android:id="@+id/hardwareTitle"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="16dp"
-        android:text="硬件联动（可选）"
-        android:textSize="16sp"
-        android:textStyle="bold" />
-
-    <Spinner
-        android:id="@+id/targetClassSpinner"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:contentDescription="自动控制目标类别" />
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:orientation="horizontal">
+        android:orientation="vertical"
+        android:paddingStart="16dp"
+        android:paddingTop="12dp"
+        android:paddingEnd="16dp"
+        android:paddingBottom="20dp">
 
-        <EditText
-            android:id="@+id/deviceHostInput"
-            android:layout_width="0dp"
+        <!-- 1. 顶部导航栏：返回 + 标题 + 运行状态胶囊 -->
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="2"
-            android:hint="控制器 IP"
-            android:inputType="text"
-            android:importantForAutofill="no" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingBottom="12dp">
 
-        <Button
-            android:id="@+id/connectDeviceButton"
-            android:layout_width="0dp"
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/backButton"
+                android:layout_width="wrap_content"
+                android:layout_height="30dp"
+                android:background="@drawable/bg_btn_ghost"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:stateListAnimator="@null"
+                android:text="@string/infer_back"
+                android:textAllCaps="false"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+
+            <TextView
+                android:id="@+id/inferTitle"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:text="@string/infer_title"
+                android:textColor="@color/text_primary"
+                android:textSize="16sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/inferBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="26dp"
+                android:background="@drawable/bg_pill_neutral"
+                android:gravity="center"
+                android:paddingStart="10dp"
+                android:paddingEnd="10dp"
+                android:text="@string/infer_badge_idle"
+                android:textColor="@color/text_secondary"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- 2. 暗色摄像头画布卡片 -->
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="228dp"
+            android:background="@drawable/bg_preview_frame"
+            android:padding="1dp">
+
+            <TextureView
+                android:id="@+id/inferPreview"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent" />
+
+            <TextView
+                android:id="@+id/predModelChip"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top|start"
+                android:layout_margin="10dp"
+                android:background="@drawable/bg_pill_neutral"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:paddingStart="9dp"
+                android:paddingTop="4dp"
+                android:paddingEnd="9dp"
+                android:paddingBottom="4dp"
+                android:text="@string/infer_model_none"
+                android:textColor="@color/text_secondary"
+                android:textSize="11sp" />
+        </FrameLayout>
+
+        <!-- 3. 实时预测与性能仪表卡片 -->
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:text="连接" />
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="14dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/predLabelText"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:text="@string/infer_pred_label_empty"
+                    android:textColor="@color/text_primary"
+                    android:textSize="17sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/predConfidenceText"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:fontFamily="monospace"
+                    android:text="@string/metric_dash"
+                    android:textColor="@color/status_green"
+                    android:textSize="16sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <ProgressBar
+                android:id="@+id/predProgressBar"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="6dp"
+                android:layout_marginTop="8dp"
+                android:max="100"
+                android:progress="0"
+                android:progressDrawable="@drawable/progress_confidence" />
+
+            <!-- 保留原 inferStatus ID：展示模型详情、推理 FPS、耗时与规则状态 -->
+            <TextView
+                android:id="@+id/inferStatus"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:fontFamily="monospace"
+                android:lineSpacingExtra="3dp"
+                android:text="@string/infer_no_model"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- 4. 模型导入与推理控制卡片 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="12dp">
+
+            <androidx.appcompat.widget.AppCompatButton
+                android:id="@+id/importModelButton"
+                android:layout_width="match_parent"
+                android:layout_height="42dp"
+                android:background="@drawable/bg_btn_secondary"
+                android:stateListAnimator="@null"
+                android:text="@string/infer_btn_import"
+                android:textAllCaps="false"
+                android:textColor="@color/btn_secondary_text_color"
+                android:textSize="13sp" />
+
+            <ProgressBar
+                android:id="@+id/importProgress"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="6dp"
+                android:indeterminate="true"
+                android:visibility="gone" />
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:orientation="horizontal">
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/startInferButton"
+                    android:layout_width="0dp"
+                    android:layout_height="44dp"
+                    android:layout_weight="1.3"
+                    android:background="@drawable/bg_btn_primary"
+                    android:enabled="false"
+                    android:stateListAnimator="@null"
+                    android:text="@string/infer_btn_start"
+                    android:textAllCaps="false"
+                    android:textColor="@color/btn_primary_text_color"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/stopInferButton"
+                    android:layout_width="0dp"
+                    android:layout_height="44dp"
+                    android:layout_marginStart="10dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_btn_danger"
+                    android:enabled="false"
+                    android:stateListAnimator="@null"
+                    android:text="@string/infer_btn_stop"
+                    android:textAllCaps="false"
+                    android:textColor="@color/btn_danger_text_color"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- 5. 硬件联动卡片（可选） -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:background="@drawable/bg_card"
+            android:orientation="vertical"
+            android:padding="14dp">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <TextView
+                    android:id="@+id/hardwareTitle"
+                    style="@style/Text.Continuum.SectionTitle"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:text="@string/hw_section_title" />
+
+                <TextView
+                    android:id="@+id/hwBadge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="24dp"
+                    android:background="@drawable/bg_pill_neutral"
+                    android:gravity="center"
+                    android:paddingStart="9dp"
+                    android:paddingEnd="9dp"
+                    android:text="@string/hw_badge_offline"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
+
+            <TextView
+                style="@style/Text.Continuum.MetricLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:text="@string/hw_target_class_label" />
+
+            <FrameLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="4dp"
+                android:background="@drawable/bg_input">
+
+                <Spinner
+                    android:id="@+id/targetClassSpinner"
+                    android:layout_width="match_parent"
+                    android:layout_height="40dp"
+                    android:contentDescription="@string/hw_target_class_desc"
+                    android:popupBackground="@color/bg_surface_elevated" />
+            </FrameLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <EditText
+                    android:id="@+id/deviceHostInput"
+                    android:layout_width="0dp"
+                    android:layout_height="42dp"
+                    android:layout_weight="2"
+                    android:background="@drawable/bg_input"
+                    android:fontFamily="monospace"
+                    android:hint="@string/hw_host_hint"
+                    android:importantForAutofill="no"
+                    android:inputType="text"
+                    android:paddingStart="12dp"
+                    android:paddingEnd="12dp"
+                    android:textColor="@color/text_primary"
+                    android:textColorHint="@color/text_tertiary"
+                    android:textSize="13sp" />
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/connectDeviceButton"
+                    android:layout_width="0dp"
+                    android:layout_height="42dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_btn_secondary"
+                    android:stateListAnimator="@null"
+                    android:text="@string/hw_btn_connect"
+                    android:textAllCaps="false"
+                    android:textColor="@color/btn_secondary_text_color"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="10dp"
+                android:orientation="horizontal">
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/testLedOnButton"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_btn_secondary"
+                    android:enabled="false"
+                    android:stateListAnimator="@null"
+                    android:text="@string/hw_btn_led_on"
+                    android:textAllCaps="false"
+                    android:textColor="@color/btn_secondary_text_color"
+                    android:textSize="13sp" />
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/testLedOffButton"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_btn_secondary"
+                    android:enabled="false"
+                    android:stateListAnimator="@null"
+                    android:text="@string/hw_btn_led_off"
+                    android:textAllCaps="false"
+                    android:textColor="@color/btn_secondary_text_color"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:orientation="horizontal">
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/autoControlButton"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_weight="1.35"
+                    android:background="@drawable/bg_btn_secondary"
+                    android:enabled="false"
+                    android:stateListAnimator="@null"
+                    android:text="@string/hw_btn_auto_off"
+                    android:textAllCaps="false"
+                    android:textColor="@color/btn_secondary_text_color"
+                    android:textSize="13sp" />
+
+                <androidx.appcompat.widget.AppCompatButton
+                    android:id="@+id/stopControlButton"
+                    android:layout_width="0dp"
+                    android:layout_height="40dp"
+                    android:layout_marginStart="8dp"
+                    android:layout_weight="1"
+                    android:background="@drawable/bg_btn_danger"
+                    android:enabled="false"
+                    android:stateListAnimator="@null"
+                    android:text="@string/hw_btn_stop_control"
+                    android:textAllCaps="false"
+                    android:textColor="@color/btn_danger_text_color"
+                    android:textSize="13sp" />
+            </LinearLayout>
+
+            <TextView
+                style="@style/Text.Continuum.MetricLabel"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:text="@string/hw_event_log_title" />
+
+            <TextView
+                android:id="@+id/eventLog"
+                android:layout_width="match_parent"
+                android:layout_height="116dp"
+                android:layout_marginTop="4dp"
+                android:background="@drawable/bg_log_terminal"
+                android:fontFamily="monospace"
+                android:gravity="bottom"
+                android:hint="@string/hw_event_log_empty"
+                android:padding="8dp"
+                android:scrollbars="vertical"
+                android:text=""
+                android:textColor="@color/text_secondary"
+                android:textColorHint="@color/text_tertiary"
+                android:textSize="11sp" />
+        </LinearLayout>
+
     </LinearLayout>
-
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:orientation="horizontal">
-
-        <Button
-            android:id="@+id/testLedOnButton"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:enabled="false"
-            android:text="手动 LED 开" />
-
-        <Button
-            android:id="@+id/testLedOffButton"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:enabled="false"
-            android:text="手动 LED 关" />
-    </LinearLayout>
-
-    <LinearLayout
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_marginTop="8dp"
-        android:orientation="horizontal">
-
-        <Button
-            android:id="@+id/autoControlButton"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:enabled="false"
-            android:text="开启自动控制（默认关）" />
-
-        <Button
-            android:id="@+id/stopControlButton"
-            android:layout_width="0dp"
-            android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:enabled="false"
-            android:text="停止控制" />
-    </LinearLayout>
-
-    <TextView
-        android:id="@+id/eventLog"
-        android:layout_width="match_parent"
-        android:layout_height="120dp"
-        android:layout_marginTop="8dp"
-        android:background="#11000000"
-        android:fontFamily="monospace"
-        android:gravity="bottom"
-        android:padding="6dp"
-        android:scrollbars="vertical"
-        android:textSize="11sp"
-        android:text="" />
-
-</LinearLayout>
 </ScrollView>

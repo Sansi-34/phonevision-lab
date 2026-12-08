@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Continuum</string>
+    <string name="brand_subtitle">边缘视觉节点</string>
+
+    <!-- 主推流界面 -->
+    <string name="state_idle">空闲</string>
+    <string name="state_ready">就绪</string>
+    <string name="state_starting">启动中…</string>
+    <string name="state_streaming">推流中</string>
+    <string name="state_error">错误</string>
+
+    <string name="preview_placeholder_title">摄像头待机中</string>
+    <string name="preview_placeholder_hint">点击下方「开始推流」，即可在电脑端 Continuum 中接入画面。</string>
+    <string name="section_stream_endpoint">局域网推流地址</string>
+    <string name="endpoint_no_ip">正在等待局域网 Wi-Fi IP…</string>
+    <string name="btn_copy">复制</string>
+    <string name="toast_copied_url">已复制推流地址：%1$s</string>
+    <string name="toast_no_ip_copy">尚未获取到局域网 Wi-Fi IP</string>
+
+    <string name="metric_fps">实测帧率</string>
+    <string name="metric_frames">已推帧数</string>
+    <string name="metric_latency">帧间隔 / 卡顿</string>
+    <string name="metric_dash">—</string>
+
+    <string name="btn_start_stream">开始推流</string>
+    <string name="btn_stop_stream">停止推流</string>
+    <string name="btn_open_inference">本机 AI 推理</string>
+    <string name="btn_open_inference_sub">导入 .pvlmodel.zip 离线运行与硬件联动</string>
+    <string name="btn_about">关于</string>
+    <string name="status_initializing">正在初始化视觉节点…</string>
+
+    <string name="err_no_camera_perm">未获得摄像头权限，无法推流</string>
+    <string name="err_missing_camera_perm">缺少摄像头权限</string>
+    <string name="err_surface_not_ready">预览 Surface 未就绪</string>
+    <string name="err_controller_uninit">相机控制器未初始化</string>
+    <string name="err_already_streaming">推流已在运行</string>
+    <string name="err_http_start_failed">HTTP 服务启动失败：%1$s</string>
+
+    <string name="about_title">关于 Continuum</string>
+    <string name="about_body">Continuum · 边缘视觉节点\n版本：v%1$s\n底层引擎：PhoneVision Lab\n开源协议：MIT\n\n将闲置旧安卓手机改造为纯本地局域网视觉相机与离线 TFLite 推理节点。零云端、无遥测。\n\nGitHub：https://github.com/Sansi-34/phonevision-lab</string>
+    <string name="about_open_github">打开 GitHub</string>
+    <string name="about_close">关闭</string>
+
+    <!-- 本机 AI 推理界面 -->
+    <string name="infer_title">本机 AI 推理</string>
+    <string name="infer_back">返回</string>
+    <string name="infer_badge_idle">待机</string>
+    <string name="infer_badge_loading">加载中…</string>
+    <string name="infer_badge_running">推理中</string>
+    <string name="infer_no_model">尚未导入模型，请点击「导入模型包」选择 .pvlmodel.zip。</string>
+    <string name="infer_imported_count">已导入 %1$d 个模型，可直接开始本机离线推理。</string>
+    <string name="infer_pred_waiting">等待首帧推理结果…</string>
+    <string name="infer_pred_label_empty">暂无实时预测</string>
+    <string name="infer_model_none">未加载模型</string>
+    <string name="infer_btn_import">导入模型包 (.pvlmodel.zip)</string>
+    <string name="infer_btn_start">开始推理</string>
+    <string name="infer_btn_stop">停止推理</string>
+
+    <string name="hw_section_title">硬件联动（可选）</string>
+    <string name="hw_badge_offline">未连接</string>
+    <string name="hw_badge_online">已连接</string>
+    <string name="hw_badge_auto">自动控制中</string>
+    <string name="hw_target_class_desc">自动控制目标类别</string>
+    <string name="hw_target_class_label">触发目标类别</string>
+    <string name="hw_host_hint">控制器 IP（如 192.168.1.50）</string>
+    <string name="hw_btn_connect">连接</string>
+    <string name="hw_btn_led_on">手动 LED 开</string>
+    <string name="hw_btn_led_off">手动 LED 关</string>
+    <string name="hw_btn_auto_off">开启自动控制</string>
+    <string name="hw_btn_auto_on">自动控制：已开启</string>
+    <string name="hw_btn_stop_control">停止控制</string>
+    <string name="hw_event_log_title">事件日志</string>
+    <string name="hw_event_log_empty">暂无硬件控制事件。</string>
+</resources>

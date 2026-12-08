@@ -1,13 +1,54 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
-  PhoneVision Lab — 应用颜色资源。
-
-  P0-5B：定义临时品牌色（深色底 + 靛蓝主色），供启动图标背景层等资源引用。
-  这是 P0-5B 引入的唯一资源；现有主题仍走 MaterialComponents 默认配色。
+  Continuum (PhoneVision Lab) — 暗色设计体系色彩 Token
+  与桌面端 web/static/styles.css [data-theme="dark"] 保持 100% 同源：
+  Apple × Linear × Edge Studio 单色基础 + 克制功能语义色。
 -->
 <resources>
-    <!-- 品牌主色：靛蓝 #5B7CFA（与原 P0-5A 临时图标方向一致，无文字） -->
-    <color name="brand_indigo">#5B7CFA</color>
-    <!-- 品牌底色：深靛蓝，用于启动图标背景与旧机型回退底 -->
-    <color name="brand_dark">#222C60</color>
+    <!-- 表面层级 -->
+    <color name="bg_app">#101112</color>
+    <color name="bg_surface">#18191B</color>
+    <color name="bg_surface_elevated">#1F2124</color>
+    <color name="bg_surface_pressed">#282A2E</color>
+    <color name="bg_input">#131416</color>
+    <color name="bg_canvas">#0B0C0D</color>
+    <color name="bg_scrim">#CC0B0C0D</color>
+
+    <!-- 静谧描边 -->
+    <color name="border_subtle">#222427</color>
+    <color name="border_hairline">#2B2D30</color>
+    <color name="border_strong">#3A3D42</color>
+
+    <!-- 文字层级 -->
+    <color name="text_primary">#EEEEEF</color>
+    <color name="text_secondary">#92959B</color>
+    <color name="text_tertiary">#666970</color>
+    <color name="text_disabled">#555860</color>
+
+    <!-- 反白主行动按钮（Apple × Linear Monochrome Ink CTA） -->
+    <color name="btn_ink_bg">#EEEEEF</color>
+    <color name="btn_ink_pressed">#D4D5D9</color>
+    <color name="btn_ink_disabled">#26282C</color>
+    <color name="btn_ink_text">#101112</color>
+
+    <!-- 克制功能语义色 -->
+    <color name="status_green">#4ADE80</color>
+    <color name="status_green_dot">#22C55E</color>
+    <color name="status_green_bg">#1C22C55E</color>
+    <color name="status_green_border">#4022C55E</color>
+
+    <color name="status_blue">#60A5FA</color>
+    <color name="status_blue_dot">#3B82F6</color>
+    <color name="status_blue_bg">#213B82F6</color>
+    <color name="status_blue_border">#473B82F6</color>
+
+    <color name="status_amber">#FBBF24</color>
+    <color name="status_amber_dot">#F59E0B</color>
+    <color name="status_amber_bg">#1FF59E0B</color>
+    <color name="status_amber_border">#45F59E0B</color>
+
+    <color name="status_red">#F87171</color>
+    <color name="status_red_dot">#EF4444</color>
+    <color name="status_red_bg">#1FEF4444</color>
+    <color name="status_red_border">#47EF4444</color>
 </resources>
