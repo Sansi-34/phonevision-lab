@@ -8,7 +8,7 @@
 
 [English](README.md) · **简体中文**
 
-`v0.1.0-alpha.1` · `MIT 开源协议` · `Windows x64 & macOS` · `中英双语 zh-CN / en-US` · `纯本地运行 · 无遥测`
+`v0.2.0-alpha.1` · `MIT 开源协议` · `Windows x64 & macOS` · `中英双语 zh-CN / en-US` · `纯本地运行 · 无遥测`
 
 <br />
 
@@ -180,7 +180,7 @@ python legacy_main.py --host 192.168.x.x     # Legacy Tkinter 客户端
 ```
 
 产物位于 `artifacts/web/`：
-- `Continuum-0.1.0-alpha.1-win-x64.zip`（附 `.sha256` 校验与 `.build-info.json`）
+- `Continuum-0.2.0-alpha.1-win-x64.zip`（附 `.sha256` 校验与 `.build-info.json`）
 
 使用方式：
 1. 解压压缩包得到 `Continuum/` 文件夹，直接双击 `Continuum.exe`。
@@ -191,7 +191,7 @@ python legacy_main.py --host 192.168.x.x     # Legacy Tkinter 客户端
 校验 ZIP 完整性：
 
 ```powershell
-certutil -hashfile artifacts\web\Continuum-0.1.0-alpha.1-win-x64.zip SHA256
+certutil -hashfile artifacts\web\Continuum-0.2.0-alpha.1-win-x64.zip SHA256
 ```
 
 *（旧版 PySide6 Windows 便携打包脚本仍保留于 `pc-client/scripts/build_windows.ps1`。）*
@@ -202,7 +202,7 @@ certutil -hashfile artifacts\web\Continuum-0.1.0-alpha.1-win-x64.zip SHA256
   ```bash
   python web/scripts/build_macos_portable.py
   ```
-  生成 `artifacts/macos/Continuum-0.1.0-alpha.1-macos-universal-portable.tar.gz` 与 `.zip`，内含标准 `Continuum.app`（`Info.plist`、1024px `AppIcon.icns`、POSIX `0755` 启动脚本）与 `Start Continuum.command`，首次打开自动初始化独立环境（含 `pywebview` / WKWebView）。
+  生成 `artifacts/macos/Continuum-0.2.0-alpha.1-macos-universal-portable.tar.gz` 与 `.zip`，内含标准 `Continuum.app`（`Info.plist`、1024px `AppIcon.icns`、POSIX `0755` 启动脚本）与 `Start Continuum.command`，首次打开自动初始化独立环境（含 `pywebview` / WKWebView）。
 - **免 Python 原生独立 macOS `.app`**（在 macOS 本机或通过手动触发 GitHub Actions 工作流 `.github/workflows/continuum-portable.yml` 构建）：
   ```bash
   ./web/scripts/build_macos.sh

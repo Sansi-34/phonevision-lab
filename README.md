@@ -8,7 +8,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-`v0.1.0-alpha.1` · `MIT License` · `Windows x64 & macOS` · `Bilingual zh-CN / en-US` · `Local-First · No Telemetry`
+`v0.2.0-alpha.1` · `MIT License` · `Windows x64 & macOS` · `Bilingual zh-CN / en-US` · `Local-First · No Telemetry`
 
 <br />
 
@@ -180,7 +180,7 @@ Build a self-contained Continuum Windows x64 desktop bundle (PyInstaller onedir 
 ```
 
 Outputs under `artifacts/web/`:
-- `Continuum-0.1.0-alpha.1-win-x64.zip` (+ `.sha256` & `.build-info.json`)
+- `Continuum-0.2.0-alpha.1-win-x64.zip` (+ `.sha256` & `.build-info.json`)
 
 Usage:
 1. Extract the ZIP to obtain the `Continuum/` folder and double-click `Continuum.exe`.
@@ -191,7 +191,7 @@ Usage:
 Verify archive integrity with `certutil`:
 
 ```powershell
-certutil -hashfile artifacts\web\Continuum-0.1.0-alpha.1-win-x64.zip SHA256
+certutil -hashfile artifacts\web\Continuum-0.2.0-alpha.1-win-x64.zip SHA256
 ```
 
 *(The legacy PySide6 Windows portable packager also remains available at `pc-client/scripts/build_windows.ps1`.)*
@@ -202,7 +202,7 @@ certutil -hashfile artifacts\web\Continuum-0.1.0-alpha.1-win-x64.zip SHA256
   ```bash
   python web/scripts/build_macos_portable.py
   ```
-  Produces `artifacts/macos/Continuum-0.1.0-alpha.1-macos-universal-portable.tar.gz` and `.zip` with a standard `Continuum.app` (`Info.plist`, 1024px `AppIcon.icns`, POSIX `0755` launcher) and `Start Continuum.command`. First launch provisions an isolated venv with `pywebview` (WKWebView) automatically.
+  Produces `artifacts/macos/Continuum-0.2.0-alpha.1-macos-universal-portable.tar.gz` and `.zip` with a standard `Continuum.app` (`Info.plist`, 1024px `AppIcon.icns`, POSIX `0755` launcher) and `Start Continuum.command`. First launch provisions an isolated venv with `pywebview` (WKWebView) automatically.
 - **Self-contained zero-Python native macOS `.app`** (run on macOS or via the manual GitHub Actions workflow `.github/workflows/continuum-portable.yml`):
   ```bash
   ./web/scripts/build_macos.sh

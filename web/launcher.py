@@ -92,7 +92,7 @@ def app_version() -> str:
             return str(VERSION_STR)
     except Exception:  # noqa: BLE001 - 兜底默认值
         pass
-    return "0.1.0-alpha.1"
+    return "0.2.0-alpha.1"
 
 
 def repo_root() -> str:

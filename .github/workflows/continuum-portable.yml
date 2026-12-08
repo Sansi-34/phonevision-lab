@@ -1,13 +1,14 @@
-# Continuum (PhoneVision Lab Web) — Windows x64 & macOS 便携包构建与版本发布工作流
+# Continuum (PhoneVision Lab) — 全平台便携包与 Android APK 构建发布工作流
 #
 # 用途：
 #   - 手动触发（workflow_dispatch）时：仅构建并上传 Actions Artifacts，不创建 GitHub Release；
-#   - 推送版本标签（push tags: v*，如 v0.1.0-alpha.1）时：在云端原生构建全部便携包，
+#   - 推送版本标签（push tags: v*，如 v0.2.0-alpha.1）时：在云端并行构建全部端产物，
 #     校验版本号与 pc-client/qt_client/version.py 严格一致，并自动创建对应版本的 GitHub Release：
-#       1. Windows x64 免 Python 独立便携包（Continuum-<version>-win-x64.zip）
-#       2. macOS Apple Silicon (arm64) 免 Python 原生 .app 便携包（Continuum-<version>-macos-arm64.zip）
-#       3. macOS 通用便携引导包（Continuum-<version>-macos-universal-portable.zip / .tar.gz）
-#       4. 统一 SHA256SUMS.txt 与各平台 .sha256 / .build-info.json
+#       1. Android 手机端 APK（Continuum-<version>-android-debug.apk + release-unsigned.apk）
+#       2. Windows x64 免 Python 独立便携包（Continuum-<version>-win-x64.zip）
+#       3. macOS Apple Silicon (arm64) 免 Python 原生 .app 便携包（Continuum-<version>-macos-arm64.zip）
+#       4. macOS 通用便携引导包（Continuum-<version>-macos-universal-portable.zip / .tar.gz）
+#       5. 统一 SHA256SUMS.txt 与各平台 .sha256 / .build-info.json
 #
 # 安全约定（与 pc-client/tests/test_ci_workflows.py 保持一致）：
 #   - 顶层 permissions: contents: read（最小权限）；仅 publish-release job 在 tag 触发时提升为 contents: write。
@@ -93,10 +94,66 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  android-apk:
+    name: Build Continuum Android APKs (JDK17)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up JDK 17 (Temurin)
+        uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5.7.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@0723195856401067f7a2779048b490ace7a47d7c # v5.0.2
+        with:
+          cache-disabled: true
+
+      - name: Build Android APKs (lint + unit tests + debug & unsigned release APK)
+        working-directory: android
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew lintDebug testDebugUnitTest assembleDebug assembleRelease --no-daemon
+
+          APP_VER="$(python3 -c "import re; s=open('../pc-client/qt_client/version.py', encoding='utf-8').read(); print(re.search(r'__version__\s*=\s*\"([^\"]+)\"', s).group(1))")"
+          OUT_DIR="../artifacts/android-release"
+          mkdir -p "${OUT_DIR}"
+
+          DEBUG_SRC="app/build/outputs/apk/debug/app-debug.apk"
+          REL_SRC="app/build/outputs/apk/release/app-release-unsigned.apk"
+          DEBUG_DST="${OUT_DIR}/Continuum-${APP_VER}-android-debug.apk"
+          REL_DST="${OUT_DIR}/Continuum-${APP_VER}-android-release-unsigned.apk"
+
+          cp "${DEBUG_SRC}" "${DEBUG_DST}"
+          cp "${REL_SRC}" "${REL_DST}"
+          (
+            cd "${OUT_DIR}"
+            sha256sum "$(basename "${DEBUG_DST}")" > "$(basename "${DEBUG_DST}").sha256"
+            sha256sum "$(basename "${REL_DST}")" > "$(basename "${REL_DST}").sha256"
+          )
+          ls -lh "${OUT_DIR}"
+
+      - name: Upload Android APK artifacts
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: Continuum-android-apk
+          path: |
+            artifacts/android-release/Continuum-*-android-*.apk
+            artifacts/android-release/Continuum-*-android-*.apk.sha256
+          if-no-files-found: error
+          retention-days: 14
+
   publish-release:
-    name: Publish tagged portable GitHub Release
+    name: Publish tagged multi-platform GitHub Release
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [windows-x64, macos-arm64]
+    needs: [windows-x64, macos-arm64, android-apk]
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -138,6 +195,12 @@ jobs:
           name: Continuum-macos-portable
           path: release-assets
 
+      - name: Download Android APK artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: Continuum-android-apk
+          path: release-assets
+
       - name: Generate unified SHA256SUMS.txt and release notes
         env:
           APP_VERSION: ${{ steps.ver.outputs.version }}
@@ -146,7 +209,7 @@ jobs:
           set -euo pipefail
           (
             cd release-assets
-            sha256sum Continuum-${APP_VERSION}-*.zip Continuum-${APP_VERSION}-*.tar.gz | sort -k2 > SHA256SUMS.txt
+            sha256sum Continuum-${APP_VERSION}-*.apk Continuum-${APP_VERSION}-*.zip Continuum-${APP_VERSION}-*.tar.gz | sort -k2 > SHA256SUMS.txt
           )
           ls -lh release-assets
 
@@ -155,30 +218,35 @@ jobs:
           ver = os.environ["APP_VERSION"]
           tag = os.environ["RELEASE_TAG"]
           notes = textwrap.dedent(f"""
-          # Continuum {tag} — Desktop Portable Packages / 桌面端便携包
+          # Continuum {tag} — Android App & Desktop Portable Packages / 手机端 APK 与桌面便携包
 
           > **Version / 版本号**: `{ver}` (`{tag}`) · **Engine / 引擎**: PhoneVision Lab · **License / 协议**: MIT
 
-          ## Package Matrix / 便携包选型
+          ## Package Matrix / 全平台安装包选型
 
-          | Platform / 平台 | File / 文件名 | Runtime / 运行环境 | Notes / 说明 |
+          | Platform / 平台 | File / 文件名 | Runtime / 说明 | Quick Action / 使用方式 |
           |---|---|---|---|
-          | **Windows x64** | `Continuum-{ver}-win-x64.zip` | Standalone (Edge WebView2) | 解压后双击 `Continuum\\Continuum.exe` 即用，无需安装 Python / Extract and launch directly, no Python needed |
-          | **macOS Apple Silicon (M1–M4)** | `Continuum-{ver}-macos-arm64.zip` | Standalone native `.app` (WKWebView) | 原生独立桌面应用束，无需安装 Python / Native self-contained `.app` bundle |
-          | **macOS Universal (Intel + Apple Silicon)** | `Continuum-{ver}-macos-universal-portable.zip` / `.tar.gz` | Bootstrap `.app` (uses system Python 3 on first run) | 跨架构通用引导便携包，适配 Intel Mac / Cross-architecture bootstrap bundle for Intel & Apple Silicon |
-          | **Checksums / 校验清单** | `SHA256SUMS.txt` | SHA-256 | 全部归档文件的统一 SHA-256 校验值 / Unified SHA-256 checksums for all archives |
+          | **Android (Ready to Install / 可直接安装测试)** | `Continuum-{ver}-android-debug.apk` | Android 5.0+ (API 21+) · Debug-signed | 直接传到旧安卓手机安装即可体验新版 Continuum 暗色界面与离线推理 / Install directly on Android 5.0+ phones |
+          | **Android (Unsigned Release Candidate / 未签名候选)** | `Continuum-{ver}-android-release-unsigned.apk` | Android 5.0+ · Unsigned | 仅供自行签名打包使用，不可直接安装 / For self-signing only |
+          | **Windows x64** | `Continuum-{ver}-win-x64.zip` | Standalone (Edge WebView2) | 解压后双击 `Continuum\\Continuum.exe` 即用，免 Python / Extract and launch directly |
+          | **macOS Apple Silicon (M1–M4)** | `Continuum-{ver}-macos-arm64.zip` | Standalone native `.app` (WKWebView) | 原生独立桌面应用束，免 Python / Native self-contained `.app` bundle |
+          | **macOS Universal (Intel + Apple Silicon)** | `Continuum-{ver}-macos-universal-portable.zip` / `.tar.gz` | Bootstrap `.app` (uses system Python 3 on first run) | 跨架构通用引导便携包 / Cross-architecture bootstrap bundle |
+          | **Checksums / 校验清单** | `SHA256SUMS.txt` | SHA-256 | 全部 APK 与便携包的统一 SHA-256 校验值 / Unified SHA-256 checksums |
 
-          ## Highlights / 本版本亮点
+          ## What's New in {tag} / 本版本更新亮点
 
-          - **Native Standalone Desktop Window / 原生独立桌面窗口**：打开即进入独立桌面软件（Windows Edge WebView2 / macOS WKWebView），不再跳转外部浏览器，关闭窗口自动停止本地服务。
-          - **High-DPI Refined Iconography / 高 DPI 润色图标**：针对 Windows 任务栏 / 标题栏（16–256px 全档位）与 macOS Dock（1024px ICNS）进行光学清晰度优化，支持 Win11 深色标题栏。
-          - **Full Bilingual Experience / 完整中英双语**：支持中文（简体）与 English 实时无刷新切换，附带全新「关于 Continuum / About」页面。
-          - **Local-First Edge Vision Workflow / 端到端本地视觉工作流**：手机推流接入、实时视觉实验、数据集采集与体检、本地训练、TFLite 导出与模拟/真实硬件联动。
+          - **Android Brand & Dark Workbench Redesign / 手机端全面焕新**：
+            - 应用名称与全套自适应 / 圆形 / 传统启动图标（含 Android 13 单色图标）全面统一为 **Continuum**。
+            - 主推流页与本机 AI 推理页升级为与桌面端同源的 **Apple × Linear 精致暗色卡片体系**（`#101112` 深黑画布、`#18191B` 细描边卡片、反白高对比主按钮与克制语义状态胶囊）。
+            - 新增 **局域网推流地址一键复制卡片**、**三格实时遥测仪表（FPS / 帧数 / 帧间隔与卡顿）**、**摄像头待机优雅遮罩**、**AI 实时 Top-1 信心度进度条**、**中英双语系统资源** 与 **「关于 Continuum」弹窗（可直达 GitHub）**。
+          - **Desktop Portable Packages / 桌面端独立便携包同步升级至 `{tag}`**：
+            - 原生独立窗口（Windows Edge WebView2 / macOS WKWebView）、高 DPI 润色图标、中英双语与本地视觉实验全链路同步更新至 `{ver}`。
 
           ## Quick Start / 快速上手
 
-          - **Windows**: 解压 `Continuum-{ver}-win-x64.zip` → 进入 `Continuum/` 文件夹 → 双击 `Continuum.exe`。
-          - **macOS**: 解压后若系统提示未公证，右键 `Continuum.app` 选择「打开 / Open」或运行 `xattr -cr Continuum.app` 后双击启动。
+          - **Android**: 在手机端安装 `Continuum-{ver}-android-debug.apk` → 授予相机权限 → 点击「开始推流」→ 点击「复制」将局域网地址填入桌面端 Continuum。
+          - **Windows**: 解压 `Continuum-{ver}-win-x64.zip` → 进入 `Continuum/` → 双击 `Continuum.exe`。
+          - **macOS**: 解压后若系统提示未公证，右键 `Continuum.app` 选择「打开 / Open」或运行 `xattr -cr Continuum.app`。
 
           ## Verify Checksums / 校验文件完整性
 
@@ -203,7 +271,7 @@ jobs:
           set -euo pipefail
           TAG="${{ steps.ver.outputs.tag }}"
           PRERELEASE="${{ steps.ver.outputs.prerelease }}"
-          TITLE="Continuum ${TAG} (Desktop Portable)"
+          TITLE="Continuum ${TAG} (Android & Desktop)"
           FLAGS=(--title "${TITLE}" --notes-file release-notes.md)
           if [ "${PRERELEASE}" = "true" ]; then
             FLAGS+=(--prerelease)

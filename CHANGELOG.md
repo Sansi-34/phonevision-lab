@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.0-alpha.1] - 2026-12-08
+
+### Added & Changed
+
+- **Android app rebrand & Continuum dark workbench redesign (`versionCode = 2`)**:
+  - Unified app name to **Continuum** and regenerated high-resolution adaptive icons (`ic_launcher_foreground/background` + Android 13 monochrome icon) and legacy square/round icons across `mdpi`–`xxxhdpi` matching the Continuum desktop mark.
+  - Redesigned `MainActivity` and `InferenceActivity` with Continuum's Apple × Linear dark monochrome card palette (`#101112` canvas, `#18191B` hairline cards, inverted ink primary CTA, and restrained semantic status pills).
+  - Added one-tap LAN stream URL copy card, live 3-column telemetry strip (FPS / frames / frame-stall timing), camera standby overlay, live Top-1 prediction confidence bar, dark themed spinner, bilingual (`en` / `zh-CN`) string resources, and an About Continuum dialog with clickable GitHub link.
+- **Unified multi-platform Release pipeline**:
+  - Extended `.github/workflows/continuum-portable.yml` so tagged releases automatically build and publish Windows x64 portable ZIP, macOS arm64 native `.app` ZIP, macOS universal bootstrap packages, and Android APKs (`debug` + `release-unsigned`) with unified `SHA256SUMS.txt`.
+
 ## [Unreleased]
 
 ### Added

@@ -39,8 +39,8 @@ try:
     from qt_client.version import APP_NAME, VERSION_STR, VERSION_TUPLE
 except Exception:  # noqa: BLE001 - version.py 缺失时用保守默认值
     APP_NAME = "PhoneVision Lab"
-    VERSION_STR = "0.1.0-alpha.1"
-    VERSION_TUPLE = (0, 1, 0, 1)
+    VERSION_STR = "0.2.0-alpha.1"
+    VERSION_TUPLE = (0, 2, 0, 1)
 
 APP_SLUG = "PhoneVisionLabWeb"
 

@@ -32,7 +32,7 @@ $RepoRoot   = Split-Path -Parent $Root                  # PhoneVision Lab 仓库
 $ArtOut     = Join-Path $RepoRoot "artifacts\android"   # git 忽略的产物目录
 
 # ---------- 版本与产物命名（与 pc-client/qt_client/version.py 保持一致） ----------
-$Version    = "0.1.0-alpha.1"
+$Version    = "0.2.0-alpha.1"
 $AppSlug    = "PhoneVisionLab"
 $ReleaseTag = "$Version-release-unsigned"
 
@@ -200,7 +200,7 @@ $apkRelInfo["signatureState"]   = Get-SignatureState $OutRelApk
 # ---------- 校验产物信息 ----------
 $expected = @{
     applicationId = "com.phonevisionlab.app"
-    versionCode   = "1"
+    versionCode   = "2"
     versionName   = $Version
     minSdk        = "21"
     targetSdk     = "35"
@@ -238,7 +238,7 @@ $sumsFile = Join-Path $ArtOut "SHA256SUMS.txt"
 $buildInfo = [ordered]@{
     project        = $AppSlug
     version        = $Version
-    versionCode    = 1
+    versionCode    = 2
     generatedAt    = (Get-Date).ToString("yyyy-MM-ddTHH:mm:ssK")
     gradle         = $gradleVersion
     signingEnabled = $SignReady

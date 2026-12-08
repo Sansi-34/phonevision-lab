@@ -37,8 +37,8 @@ sys.path.insert(0, _WEB)
 try:
     from qt_client.version import VERSION_STR, VERSION_TUPLE
 except Exception:  # noqa: BLE001
-    VERSION_STR = "0.1.0-alpha.1"
-    VERSION_TUPLE = (0, 1, 0, 1)
+    VERSION_STR = "0.2.0-alpha.1"
+    VERSION_TUPLE = (0, 2, 0, 1)
 
 APP_NAME = "Continuum"
 APP_SLUG = "Continuum"

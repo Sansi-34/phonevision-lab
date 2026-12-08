@@ -79,19 +79,19 @@ def _spec_datas() -> list:
 class VersionModuleTest(unittest.TestCase):
     """item 16：version.py 的版本常量契约。"""
 
-    def test_version_tuple_is_0101(self):
+    def test_version_tuple_is_0201(self):
         import qt_client.version as v
-        self.assertEqual(v.VERSION_TUPLE, (0, 1, 0, 1))
-        self.assertEqual(v.get_version_tuple(), (0, 1, 0, 1))
+        self.assertEqual(v.VERSION_TUPLE, (0, 2, 0, 1))
+        self.assertEqual(v.get_version_tuple(), (0, 2, 0, 1))
 
-    def test_version_string_is_alpha1(self):
+    def test_version_string_is_current(self):
         import qt_client.version as v
-        self.assertEqual(v.__version__, "0.1.0-alpha.1")
-        self.assertEqual(v.get_version_str(), "0.1.0-alpha.1")
-        self.assertEqual(v.VERSION_STR, "0.1.0-alpha.1")
+        self.assertEqual(v.__version__, "0.2.0-alpha.1")
+        self.assertEqual(v.get_version_str(), "0.2.0-alpha.1")
+        self.assertEqual(v.VERSION_STR, "0.2.0-alpha.1")
 
     def test_version_tuple_is_written_literal_in_source(self):
-        """VERSION_TUPLE 在源码里按字面写死 (0,1,0,1)（防被别处 import 绕过）。"""
+        """VERSION_TUPLE 在源码里按字面写死 (0,2,0,1)（防被别处 import 绕过）。"""
         with open(_VERSION_PATH, encoding="utf-8") as fh:
             source = fh.read()
         tree = ast.parse(source)
@@ -100,7 +100,7 @@ class VersionModuleTest(unittest.TestCase):
                     and any(getattr(t, "id", "") == "VERSION_TUPLE"
                             for t in node.targets)):
                 value = ast.literal_eval(node.value)
-                self.assertEqual(value, (0, 1, 0, 1))
+                self.assertEqual(value, (0, 2, 0, 1))
                 break
         else:
             self.fail("version.py 中未找到 VERSION_TUPLE 赋值")
@@ -250,12 +250,13 @@ class VersionFlagTest(unittest.TestCase):
         import qt_client.main as qm
         self.qm = qm
 
-    def test_version_flag_prints_alpha1(self):
-        """--version 打印 0.1.0-alpha.1 并以 0 退出。"""
+    def test_version_flag_prints_current(self):
+        """--version 打印当前版本号并以 0 退出。"""
+        import qt_client.version as v
         wired, out = self._wired()
         if not wired:
             self.skipTest("qt_client.main 未接入 --version（等待源码 agent）")
-        self.assertIn("0.1.0-alpha.1", out,
+        self.assertIn(v.VERSION_STR, out,
                       f"--version 输出应含版本号，实得 {out!r}")
 
 

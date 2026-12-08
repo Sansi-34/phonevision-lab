@@ -11,7 +11,7 @@ PhoneVision Lab — 应用版本（唯一来源）。
 from __future__ import annotations
 
 # 唯一版本事实来源（语义化版本，可能含 -alpha/-beta 等预发布后缀）。
-__version__ = "0.1.0-alpha.1"
+__version__ = "0.2.0-alpha.1"
 
 # 完整版本字符串（同 __version__，用于日志与显示）。
 VERSION_STR = __version__
@@ -19,10 +19,10 @@ VERSION_STR = __version__
 # Windows 数字版本（用于 PE 文件版本资源 / ProductVersion 等）。
 #
 # 说明：Windows 文件版本只接受数字点分四元组（major.minor.build.revision），
-# 语义化版本里的预发布后缀（"-alpha.1"）不合法。这里把 0.1.0-alpha.1 映射为
-# 0.1.0.1：前三段对应 0.1.0，第四段取预发布编号 1。正式版 0.1.0 则映射为
-# 0.1.0.0。此映射只影响 PE 版本资源，不改变 __version__ 语义。
-VERSION_TUPLE = (0, 1, 0, 1)
+# 语义化版本里的预发布后缀（"-alpha.1"）不合法。这里把 0.2.0-alpha.1 映射为
+# 0.2.0.1：前三段对应 0.2.0，第四段取预发布编号 1。正式版 0.2.0 则映射为
+# 0.2.0.0。此映射只影响 PE 版本资源，不改变 __version__ 语义。
+VERSION_TUPLE = (0, 2, 0, 1)
 
 # 应用显示名（窗口标题 / 安装产物 / 包内说明统一使用）。
 APP_NAME = "PhoneVision Lab"

@@ -18,7 +18,7 @@
       brand: "Continuum",
       tagline: "Edge Studio",
       engine: "PhoneVision Lab",
-      version: "0.1.0-alpha.1",
+      version: "0.2.0-alpha.1",
       releaseStage: "pre-release",
       license: "MIT License",
       author: "Sansi-34",

@@ -73,10 +73,10 @@ class AndroidVersionTest(unittest.TestCase):
         self.assertIsNotNone(m, "app/build.gradle.kts 未声明 versionName")
         self.assertEqual(m.group(1), _pc_version())
 
-    def test_version_code_stays_1(self):
+    def test_version_code_is_current(self):
         m = re.search(r'versionCode\s*=\s*(\d+)', _read(_APP_GRADLE))
         self.assertIsNotNone(m, "app/build.gradle.kts 未声明 versionCode")
-        self.assertEqual(int(m.group(1)), 1)
+        self.assertEqual(int(m.group(1)), 2)
 
 
 class WrapperChecksumTest(unittest.TestCase):

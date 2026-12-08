@@ -342,7 +342,7 @@ def _build_routes() -> list:
         return {"path": path, "ok": True}
 
     def health(ctx):
-        version = "0.1.0-alpha.1"
+        version = "0.2.0-alpha.1"
         try:
             try:
                 from qt_client.version import VERSION_STR  # noqa: PLC0415
