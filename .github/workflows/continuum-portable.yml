@@ -49,7 +49,7 @@ jobs:
         run: powershell -ExecutionPolicy Bypass -File web/scripts/build_windows.ps1 -SkipDesktopVerify
 
       - name: Upload Windows x64 portable artifact
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Continuum-win-x64-portable
           path: |
@@ -83,7 +83,7 @@ jobs:
         run: python3 web/scripts/build_macos_portable.py
 
       - name: Upload macOS portable artifacts
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Continuum-macos-portable
           path: |
@@ -141,7 +141,7 @@ jobs:
           ls -lh "${OUT_DIR}"
 
       - name: Upload Android APK artifacts
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Continuum-android-apk
           path: |
