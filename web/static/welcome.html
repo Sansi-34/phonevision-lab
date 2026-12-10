@@ -1,13 +1,33 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <link rel="icon" type="image/svg+xml" href="/icon.svg">
   <meta name="description" content="Continuum（PhoneVision Lab 引擎）— 让旧手机成为你的边缘视觉 AI 实验设备。跟着 8 节课程，从图像处理、数据采集走到模型训练与手机部署。">
-  <meta name="theme-color" content="#f4f3ed">
-  <title>Continuum · PhoneVision Lab — 旧手机，新本领。</title>
+  <meta name="theme-color" content="#FAFAFA" id="welcome-theme-meta">
+  <title>Continuum · Edge Studio — 旧手机，新本领。</title>
   <script>
+    // 首帧主题与语言初始化（与工作台 index.html 共享同一存储键，避免切页闪烁）
+    (function () {
+      try {
+        var raw = localStorage.getItem('phonevision-lab-web/v1');
+        var parsed = raw ? JSON.parse(raw) : null;
+        var qp = new URLSearchParams(location.search || '');
+        var urlTheme = qp.get('theme');
+        var saved = (urlTheme === 'dark' || urlTheme === 'light')
+          ? urlTheme
+          : (parsed && (parsed.theme === 'dark' || parsed.theme === 'light') ? parsed.theme : null);
+        if (saved === 'dark' || saved === 'light') {
+          document.documentElement.setAttribute('data-theme', saved);
+        } else if (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) {
+          document.documentElement.setAttribute('data-theme', 'dark');
+        }
+        var urlLang = qp.get('lang') || '';
+        var langRaw = urlLang || (parsed && parsed.language) || 'zh-CN';
+        document.documentElement.setAttribute('lang', String(langRaw).toLowerCase().indexOf('en') === 0 ? 'en-US' : 'zh-CN');
+      } catch (e) { /* 保持默认亮色与简体中文 */ }
+    })();
     // 滚动浮现的开关：必须在首次绘制前决定，否则元素会先显示再隐藏（闪一下）。
     // 不支持 IntersectionObserver 或用户要求减少动效时，不加类 —— 内容保持默认可见。
     (function () {
@@ -25,84 +45,209 @@
 </head>
 <body>
   <a class="skip" href="#main" data-wi="skip">跳到正文</a>
-  <header class="masthead wrap">
-    <a class="brand" href="/welcome.html" aria-label="Continuum 概览页"><img src="/icon.svg" alt="" width="24" height="24" class="brand-logo" aria-hidden="true"><span>Continuum</span> <b>Edge Studio</b></a>
-    <nav aria-label="宣传页导航">
-      <a href="#journey" data-wi="navJourney">怎么学</a>
-      <a href="#source" data-wi="navSource">开源路线</a>
-      <a href="/#/about" data-wi="navAbout">关于</a>
-      <button type="button" class="lang-btn" id="welcome-lang-toggle" aria-label="Switch Language">EN / 中文</button>
-      <a class="nav-enter" href="/#/"><span data-wi="navEnter">进入工作台</span> <span aria-hidden="true">↗</span></a>
-    </nav>
-  </header>
+
+  <div class="masthead-bar">
+    <header class="masthead wrap">
+      <a class="brand" href="/welcome.html" aria-label="Continuum 概览页">
+        <img src="/icon.svg" alt="" width="26" height="26" class="brand-logo" aria-hidden="true">
+        <span class="brand-stack">
+          <span class="brand-name">Continuum</span>
+          <span class="brand-sub">Edge Studio</span>
+        </span>
+      </a>
+      <nav aria-label="宣传页导航">
+        <a class="nav-link" href="#journey" data-wi="navJourney">怎么学</a>
+        <a class="nav-link" href="#source" data-wi="navSource">开源路线</a>
+        <a class="nav-link" href="#prepare" data-wi="navPrepare">开始准备</a>
+        <a class="nav-link" href="/#/about" data-wi="navAbout">关于</a>
+        <span class="nav-divider" aria-hidden="true"></span>
+        <div class="nav-controls">
+          <button type="button" class="lang-btn" id="welcome-lang-toggle" aria-label="Switch Language">EN</button>
+          <button type="button" class="icon-btn" id="welcome-theme-toggle" title="切换浅色 / 深色主题" aria-label="切换浅色或深色主题">
+            <svg id="welcome-icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" hidden>
+              <circle cx="12" cy="12" r="4"></circle>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M4.93 19.07l1.41-1.41M17.66 6.34l1.41-1.41"></path>
+            </svg>
+            <svg id="welcome-icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path>
+            </svg>
+          </button>
+          <a class="nav-enter" href="/#/"><span data-wi="navEnter">进入工作台</span> <span aria-hidden="true">↗</span></a>
+        </div>
+      </nav>
+    </header>
+  </div>
+
   <main id="main">
     <section class="hero wrap" aria-labelledby="hero-title">
       <div class="hero-copy" data-reveal-group>
-        <p class="eyebrow"><span class="small-cross" aria-hidden="true">+</span> <span data-wi="heroEyebrow">给喜欢动手的你 · 边缘视觉 AI 学习与实践</span></p>
+        <p class="eyebrow-pill" data-reveal><span class="status-dot" aria-hidden="true"></span><span data-wi="heroEyebrow">本地优先 · 边缘视觉 AI 学习与实践工作台</span></p>
         <h1 id="hero-title" data-reveal data-wi-html="heroTitle">旧手机，<br><em>新本领。</em></h1>
         <p class="hero-description" data-reveal data-wi-html="heroDesc">让抽屉里的旧手机，<br>成为你学习视觉 AI 的第一台设备。</p>
-        <p class="hero-detail" data-reveal data-wi-html="heroDetail">拍下身边的物体，训练自己的分类模型，<br>再把它放回手机。每一步，都有地方动手。</p>
-        <a class="button" href="/#/learn/c1" data-reveal><span data-wi="heroCta">从第一课开始</span> <span aria-hidden="true">↗</span></a>
-        <p class="cta-note" data-reveal data-wi="heroNote">不必先准备硬件，打开课程就能学。</p>
+        <p class="hero-detail" data-reveal data-wi-html="heroDetail">拍下身边的物体，在本地训练自己的分类模型，再部署回手机离线运行。每一步，都在同一套工作台里亲手完成。</p>
+        <div class="hero-actions" data-reveal>
+          <a class="button" href="/#/learn/c1"><span data-wi="heroCta">从第一课开始</span> <span aria-hidden="true">↗</span></a>
+          <a class="button button-secondary" href="/#/"><span data-wi="heroSecondary">进入工作台</span></a>
+        </div>
+        <p class="cta-note" data-reveal data-wi="heroNote">不必先准备硬件，打开课程就能直接体验。</p>
       </div>
+
       <figure class="specimen">
-        <div class="specimen-top"><span data-wi="specTopL">图像观察 · 001</span><span data-wi="specTopR">一株玉树的另一面</span></div>
+        <div class="specimen-top">
+          <span class="specimen-top-left"><span class="status-dot" aria-hidden="true"></span><span data-wi="specTopL">视觉观察 · Sobel 边缘管线</span></span>
+          <span class="specimen-chip" data-wi="specTopR">640 × 465 · 静态样本</span>
+        </div>
         <div class="comparison" id="comparison">
           <img src="/assets/jade-study.jpg" width="1280" height="929" alt="玉树叶片和枝干的原始照片" id="photo" fetchpriority="high">
           <canvas id="edges" width="640" height="465" aria-label="玉树照片经过 Sobel 算子处理的边缘图" role="img" hidden></canvas>
-          <span class="image-label original-label" data-wi="origLabel">原图</span><span class="image-label edge-label" hidden data-wi="edgeLabel">边缘</span>
+          <span class="image-label original-label" data-wi="origLabel">原图</span>
+          <span class="image-label edge-label" hidden data-wi="edgeLabel">边缘</span>
           <div class="split-line" aria-hidden="true" hidden><span>↔</span></div>
         </div>
-        <div class="comparison-control" hidden><label for="split" data-wi="splitLabel">拖动，看看图像的另一面</label><input id="split" type="range" min="0" max="100" value="52" aria-label="边缘图占比" aria-valuetext="边缘图占 52%"></div>
-        <figcaption><span id="demo-note" role="status" data-wi="demoNoteInit">一张照片，可以从颜色、亮度和边缘去观察。</span><span class="figure-number">FIG. 01</span></figcaption>
-        <p class="photo-credit"><span data-wi="photoCredit">示例照片，非实时画面</span> · <a href="https://commons.wikimedia.org/wiki/File:Among_the_branches_of_a_potted_jade_plant.jpg" target="_blank" rel="noopener noreferrer">W.carter / CC0</a></p>
+        <div class="specimen-footer">
+          <div class="comparison-control" hidden>
+            <label for="split" data-wi="splitLabel">拖动滑块，实时对比原图与 Sobel 边缘</label>
+            <input id="split" type="range" min="0" max="100" value="52" aria-label="边缘图占比" aria-valuetext="边缘图占 52%">
+          </div>
+          <figcaption>
+            <span id="demo-note" role="status" data-wi="demoNoteInit">一张照片，可以从颜色、亮度和边缘去观察。</span>
+            <span class="figure-number">FIG. 01</span>
+          </figcaption>
+          <p class="photo-credit"><span data-wi="photoCredit">示例照片，非实时画面</span> · <a href="https://commons.wikimedia.org/wiki/File:Among_the_branches_of_a_potted_jade_plant.jpg" target="_blank" rel="noopener noreferrer">W.carter / CC0</a></p>
+        </div>
       </figure>
     </section>
+
     <div class="facts wrap" aria-label="产品特点" data-reveal-group>
-      <p data-reveal><strong>08</strong><span data-wi-html="fact1">节入门课程<br>从认识图像到手机推理</span></p>
-      <p data-reveal><strong>01</strong><span data-wi-html="fact2">条实践主线<br>采集 → 训练 → 部署</span></p>
-      <p data-reveal><span class="local-symbol" aria-hidden="true">⌂</span><span data-wi-html="fact3">在自己的电脑上运行<br>学习无需注册账号</span></p>
+      <p data-reveal><strong>08</strong><span data-wi-html="fact1">节体系化入门课程<br>从像素理解到手机离线推理</span></p>
+      <p data-reveal><strong>01</strong><span data-wi-html="fact2">条完整边缘视觉闭环<br>采集 → 体检 → 训练 → 部署</span></p>
+      <p data-reveal>
+        <span class="local-symbol" aria-hidden="true">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path>
+            <path d="m9 12 2 2 4-4"></path>
+          </svg>
+        </span>
+        <span data-wi-html="fact3">100% 运行在本地设备<br>零云端上传 · 无需注册账号</span>
+      </p>
     </div>
 
     <section class="journey wrap section" id="journey" aria-labelledby="journey-title" data-reveal-group>
-      <div class="section-heading" data-reveal><p class="eyebrow" data-wi="jEyebrow">01 / 从好奇，到做出来</p><div><h2 id="journey-title" data-wi-html="jTitle">先看懂一张图，<br>再教手机认出它。</h2><p data-wi="jSub">概念和实验放在一起。读完一课，就试一步。</p></div></div>
-      <div class="journey-grid">
-        <article class="journey-item" data-reveal><div class="lesson-range"><span data-wi="step1">第一步</span><span data-wi="step1R">课程 01—03</span></div><div class="visual visual-pixels" aria-hidden="true"><div class="pixel-swatch"></div><span data-wi-html="vis1">R · G · B<br>↓<br>亮度 / 边缘</span></div><h3 data-wi="j1Title">看见图像里的信息</h3><p data-wi="j1Body">连接手机摄像头，切换灰度、边缘与颜色过滤。观察同一个物体，为什么会有不同的“样子”。</p><a class="text-link" href="/#/learn/c3"><span data-wi="j1Link">看看图像处理课</span> <span aria-hidden="true">↗</span></a></article>
-        <article class="journey-item" data-reveal><div class="lesson-range"><span data-wi="step2">第二步</span><span data-wi="step2R">课程 04—05</span></div><div class="visual visual-samples" aria-hidden="true"><span data-wi-html="vis2a">叶片<br><small>类别 A</small></span><span data-wi-html="vis2b">杯子<br><small>类别 B</small></span><span data-wi-html="vis2c">背景<br><small>类别 C</small></span></div><h3 data-wi="j2Title">教模型分辨身边的物体</h3><p data-wi="j2Body">自己采集图片、整理类别、划分训练与验证数据。训练一个分类模型，再看看它在哪些地方会认错。</p><a class="text-link" href="/#/dataset"><span data-wi="j2Link">打开数据集工作区</span> <span aria-hidden="true">↗</span></a></article>
-        <article class="journey-item" data-reveal><div class="lesson-range"><span data-wi="step3">第三步</span><span data-wi="step3R">课程 06—08</span></div><div class="visual visual-device" aria-hidden="true"><span class="mini-phone"><i></i></span><span data-wi-html="vis3">你的模型<br><small>↓ 导入手机</small></span><span class="circuit-dot"></span></div><h3 data-wi="j3Title">让学到的东西，运行起来</h3><p data-wi="j3Body">导出模型包，在 Android App 中导入并运行。继续探索硬件联动，了解帧率与延迟该怎么测。</p><a class="text-link" href="/#/learn/c6"><span data-wi="j3Link">了解手机部署</span> <span aria-hidden="true">↗</span></a></article>
+      <div class="section-heading" data-reveal>
+        <p class="eyebrow" data-wi="jEyebrow">01 / 从好奇，到做出来</p>
+        <div>
+          <h2 id="journey-title" data-wi-html="jTitle">先看懂一张图，<br>再教手机认出它。</h2>
+          <p data-wi="jSub">概念与实验放进同一套界面。读完一课，立刻动手验证一步。</p>
+        </div>
       </div>
-      <p class="section-footnote" data-wi="jFoot">模型训练需要本地 TensorFlow 环境；手机部署在 Android App 内完成；硬件实验需另备控制器。</p>
+      <div class="journey-grid">
+        <article class="journey-item" data-reveal>
+          <div class="lesson-range"><span data-wi="step1">STEP 01</span><span data-wi="step1R">课程 01—03</span></div>
+          <div class="visual visual-pixels" aria-hidden="true">
+            <div class="pixel-swatch"></div>
+            <span data-wi-html="vis1">R · G · B<br>↓<br>灰度 / Canny</span>
+          </div>
+          <h3 data-wi="j1Title">看见图像里的信息</h3>
+          <p data-wi="j1Body">连接 Continuum 手机端推流，实时切换灰度、边缘与 HSV 过滤。支持前后摄切换、补光与省电防烧屏模式。</p>
+          <a class="text-link" href="/#/learn/c3"><span data-wi="j1Link">看看图像处理课</span> <span aria-hidden="true">↗</span></a>
+        </article>
+
+        <article class="journey-item" data-reveal>
+          <div class="lesson-range"><span data-wi="step2">STEP 02</span><span data-wi="step2R">课程 04—05</span></div>
+          <div class="visual visual-samples" aria-hidden="true">
+            <span data-wi-html="vis2a">叶片<small>Class A</small></span>
+            <span data-wi-html="vis2b">杯子<small>Class B</small></span>
+            <span data-wi-html="vis2c">背景<small>Class C</small></span>
+          </div>
+          <h3 data-wi="j2Title">教模型分辨身边的物体</h3>
+          <p data-wi="j2Body">按批次采集图片、做数据体检、按批次划分训练与验证集。训练轻量分类模型，再诚实复盘它的误判边界。</p>
+          <a class="text-link" href="/#/dataset"><span data-wi="j2Link">打开数据集工作区</span> <span aria-hidden="true">↗</span></a>
+        </article>
+
+        <article class="journey-item" data-reveal>
+          <div class="lesson-range"><span data-wi="step3">STEP 03</span><span data-wi="step3R">课程 06—08</span></div>
+          <div class="visual visual-device" aria-hidden="true">
+            <span class="mini-phone"><i></i></span>
+            <span data-wi-html="vis3">TFLite 包<small>↓ 手机离线运行</small></span>
+            <span class="circuit-dot"></span>
+          </div>
+          <h3 data-wi="j3Title">让学到的东西，运行起来</h3>
+          <p data-wi="j3Body">导出经一致性核验的 .pvlmodel.zip，导入 Continuum Android App 离线推理，并可联动 ESP32 硬件与实测帧率延迟。</p>
+          <a class="text-link" href="/#/learn/c6"><span data-wi="j3Link">了解手机部署</span> <span aria-hidden="true">↗</span></a>
+        </article>
+      </div>
+      <p class="section-footnote" data-wi="jFoot">模型训练需要本地 TensorFlow 环境；手机部署在 Continuum Android App 内完成；硬件实验需另备控制器。</p>
     </section>
 
-    <section class="source-section" id="source" aria-labelledby="source-title" data-reveal-group><div class="source-layout wrap">
-      <div class="source-intro" data-reveal><p class="eyebrow" data-wi="sEyebrow">02 / 顺着源码，继续往里走</p><h2 id="source-title" data-wi-html="sTitle">学完课程，<br>还有下一站。</h2><p data-wi="sBody">从 OpenCV 到手机端推理，我们把相关开源项目整理成一条学习路线。每站都有阅读重点、练习和自查问题。</p><a class="button button-light" href="/#/opensource"><span data-wi="sCta">查看完整开源路线</span> <span aria-hidden="true">↗</span></a><span class="source-note" data-wi="sNote">5 个主线阶段 + Android 相机扩展</span></div>
-      <ol class="source-list">
-        <li data-reveal><a href="/#/opensource?stage=opencv"><span class="source-index">01</span><span><strong>OpenCV</strong><small data-wi="s1">从像素、颜色到轮廓</small></span><span aria-hidden="true">↗</span></a></li>
-        <li data-reveal><a href="/#/opensource?stage=sklearn"><span class="source-index">02</span><span><strong>scikit-learn</strong><small data-wi="s2">理解数据划分与模型评估</small></span><span aria-hidden="true">↗</span></a></li>
-        <li data-reveal><a href="/#/opensource?stage=transfer"><span class="source-index">03</span><span><strong>TensorFlow</strong><small data-wi="s3">用迁移学习训练自己的分类器</small></span><span aria-hidden="true">↗</span></a></li>
-        <li data-reveal><a href="/#/opensource?stage=tflite"><span class="source-index">04</span><span><strong data-wi="s4Title">Android 图像分类示例</strong><small data-wi="s4">理解手机端模型输入与推理</small></span><span aria-hidden="true">↗</span></a></li>
-        <li data-reveal><a href="/#/opensource?stage=esp32"><span class="source-index">05</span><span><strong>ESP-IDF</strong><small data-wi="s5">让识别结果连接硬件动作</small></span><span aria-hidden="true">↗</span></a></li>
-      </ol>
-    </div></section>
-
-    <section class="prepare wrap section" id="prepare" aria-labelledby="prepare-title" data-reveal-group><div class="section-heading" data-reveal><p class="eyebrow" data-wi="pEyebrow">03 / 开始之前</p><div><h2 id="prepare-title" data-wi="pTitle">从手边已有的东西开始。</h2><p data-wi="pSub">先读课程，准备好了再连接设备。</p></div></div>
-      <div class="prepare-layout"><aside class="kit" data-reveal><p class="eyebrow" data-wi="kitTitle">你的第一套实验装备</p><ul><li><span>01</span><span data-wi="kit1">一台运行本地服务的电脑</span></li><li><span>02</span><span data-wi="kit2">一部兼容项目 App 的安卓手机</span></li><li><span>03</span><span data-wi="kit3">一个共同连接的 Wi-Fi</span></li><li><span>04</span><span data-wi="kit4">几件你想让模型认识的物品</span></li></ul><a class="text-link" href="/#/help"><span data-wi="kitLink">查看安装与连接指南</span> <span aria-hidden="true">↗</span></a></aside>
-      <div class="questions">
-        <details open data-reveal><summary data-wi="q1">没有 AI 基础，也能开始吗？</summary><p data-wi="a1">可以先从第一课认识图像与视觉 AI。8 节入门课程按实践顺序展开；读课程不需要先连接设备。进入训练和部署时，再跟着指南准备环境。</p></details>
-        <details data-reveal><summary data-wi="q2">需要先买专门的硬件吗？</summary><p data-wi="a2">图像采集与手机推理围绕电脑和安卓手机进行。ESP32 等控制器用于后续的硬件联动实验，可以等走到那一步再准备。手机是否兼容，请先查看安装指南。</p></details>
-        <details data-reveal><summary data-wi="q3">训练好的模型怎么放到手机上？</summary><p data-wi="a3">在电脑上安装训练依赖，完成训练并导出模型包，再到 Android App 中手动导入。部署课程会说明具体步骤；网页不会自动把模型推送到手机。</p></details>
-        <details data-reveal><summary data-wi="q4">图片会上传到云端吗？</summary><p data-wi="a4">平台在本地运行，采集和训练数据保存在本地电脑。手机推流请使用可信局域网。开源学习路线中的外部资料需要联网访问。</p></details>
-      </div></div>
+    <section class="source-section" id="source" aria-labelledby="source-title" data-reveal-group>
+      <div class="source-layout wrap">
+        <div class="source-intro" data-reveal>
+          <p class="eyebrow" data-wi="sEyebrow">02 / 顺着源码，继续往里走</p>
+          <h2 id="source-title" data-wi-html="sTitle">学完课程，<br>还有下一站。</h2>
+          <p data-wi="sBody">从 OpenCV 到手机端推理，我们把上游开源项目整理成清晰的学习路线，每站均附阅读重点、实验练习与自查清单。</p>
+          <a class="button button-light" href="/#/opensource"><span data-wi="sCta">查看完整开源路线</span> <span aria-hidden="true">↗</span></a>
+          <span class="source-note" data-wi="sNote">5 个主线阶段 + Android 相机扩展</span>
+        </div>
+        <ol class="source-list">
+          <li data-reveal><a href="/#/opensource?stage=opencv"><span class="source-index">01</span><span><strong>OpenCV</strong><small data-wi="s1">从像素、颜色空间到边缘轮廓</small></span><span aria-hidden="true">↗</span></a></li>
+          <li data-reveal><a href="/#/opensource?stage=sklearn"><span class="source-index">02</span><span><strong>scikit-learn</strong><small data-wi="s2">理解数据划分与诚实的模型评估</small></span><span aria-hidden="true">↗</span></a></li>
+          <li data-reveal><a href="/#/opensource?stage=transfer"><span class="source-index">03</span><span><strong>TensorFlow</strong><small data-wi="s3">用迁移学习训练自己的轻量分类器</small></span><span aria-hidden="true">↗</span></a></li>
+          <li data-reveal><a href="/#/opensource?stage=tflite"><span class="source-index">04</span><span><strong data-wi="s4Title">Android 图像分类示例</strong><small data-wi="s4">理解手机端预处理与 TFLite 推理</small></span><span aria-hidden="true">↗</span></a></li>
+          <li data-reveal><a href="/#/opensource?stage=esp32"><span class="source-index">05</span><span><strong>ESP-IDF</strong><small data-wi="s5">让端侧识别结果连接真实硬件动作</small></span><span aria-hidden="true">↗</span></a></li>
+        </ol>
+      </div>
     </section>
-    <section class="closing wrap" data-reveal-group><p class="eyebrow" data-reveal data-wi="cEyebrow">下一步，只需要开始。</p><h2 data-reveal data-wi-html="cTitle">把旧手机拿出来。<br>给好奇心找个实验台。</h2><a class="button" href="/#/learn" data-reveal><span data-wi="cBtn">开始学习</span> <span aria-hidden="true">↗</span></a><a class="closing-secondary" href="/#/lab" data-reveal data-wi="cSec">设备准备好了？直接进入实验台 →</a></section>
+
+    <section class="prepare wrap section" id="prepare" aria-labelledby="prepare-title" data-reveal-group>
+      <div class="section-heading" data-reveal>
+        <p class="eyebrow" data-wi="pEyebrow">03 / 开始之前</p>
+        <div>
+          <h2 id="prepare-title" data-wi="pTitle">从手边已有的东西开始。</h2>
+          <p data-wi="pSub">先读课程，准备好后再连接手机与硬件设备。</p>
+        </div>
+      </div>
+      <div class="prepare-layout">
+        <aside class="kit" data-reveal>
+          <p class="eyebrow" data-wi="kitTitle">你的第一套实验装备</p>
+          <ul>
+            <li><span>01</span><span data-wi="kit1">一台运行 Continuum 桌面端或本地服务的电脑</span></li>
+            <li><span>02</span><span data-wi="kit2">一部安装 Continuum Android App 的旧安卓手机</span></li>
+            <li><span>03</span><span data-wi="kit3">一个共同连接的局域网 Wi-Fi</span></li>
+            <li><span>04</span><span data-wi="kit4">几件你想让模型学会识别的日常物品</span></li>
+          </ul>
+          <a class="text-link" href="/#/help"><span data-wi="kitLink">查看安装与连接指南</span> <span aria-hidden="true">↗</span></a>
+        </aside>
+        <div class="questions">
+          <details open data-reveal><summary data-wi="q1">没有 AI 基础，也能开始吗？</summary><p data-wi="a1">可以先从第一课认识图像与视觉 AI。8 节入门课程按实践顺序展开；读课程不需要先连接设备。进入训练和部署时，再跟着指南准备环境。</p></details>
+          <details data-reveal><summary data-wi="q2">需要先买专门的硬件吗？</summary><p data-wi="a2">图像采集与手机推理围绕电脑和安卓手机进行。ESP32 等控制器用于后续的硬件联动实验，可以等走到那一步再准备，也支持无硬件软件模拟。</p></details>
+          <details data-reveal><summary data-wi="q3">训练好的模型怎么放到手机上？</summary><p data-wi="a3">在电脑上安装训练依赖，完成训练并导出 .pvlmodel.zip 模型包，再到 Continuum Android App 中导入即可离线运行。部署课程会说明完整步骤。</p></details>
+          <details data-reveal><summary data-wi="q4">图片会上传到云端吗？</summary><p data-wi="a4">平台完全在本地运行，采集和训练数据保存在本地电脑。手机推流请使用可信局域网；仅访问开源学习路线中的外部文档链接时需要联网。</p></details>
+        </div>
+      </div>
+    </section>
+
+    <section class="closing wrap" data-reveal-group>
+      <p class="eyebrow" data-reveal data-wi="cEyebrow">下一步，只需要开始。</p>
+      <h2 data-reveal data-wi-html="cTitle">把旧手机拿出来。<br>给好奇心找个实验台。</h2>
+      <div class="closing-actions" data-reveal>
+        <a class="button" href="/#/learn"><span data-wi="cBtn">开始学习</span> <span aria-hidden="true">↗</span></a>
+        <a class="button button-secondary" href="/#/lab"><span data-wi="cSec">设备准备好了？直接进入视觉实验室 →</span></a>
+      </div>
+    </section>
   </main>
-  <footer class="footer wrap">
-    <a class="brand" href="/welcome.html">Continuum <b>· PhoneVision Lab</b></a>
-    <p data-wi="footerNote">v0.2.0-alpha.1 · MIT License · 从一张图像开始，做出自己的视觉实验。</p>
-    <div class="footer-links">
-      <a href="/#/about" data-wi="footerAbout">关于项目 ↗</a>
-      <a href="https://github.com/Sansi-34/phonevision-lab" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
-    </div>
-  </footer>
+
+  <div class="footer-bar">
+    <footer class="footer wrap">
+      <a class="brand" href="/welcome.html">
+        <img src="/icon.svg" alt="" width="20" height="20" class="brand-logo" aria-hidden="true">
+        <span class="brand-name">Continuum</span>
+      </a>
+      <p data-wi="footerNote">v0.2.0-alpha.1 · MIT License · 从一张图像开始，做出自己的视觉实验。</p>
+      <div class="footer-links">
+        <a href="/#/about" data-wi="footerAbout">关于项目 ↗</a>
+        <a href="https://github.com/Sansi-34/phonevision-lab" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+      </div>
+    </footer>
+  </div>
 </body>
 </html>
