@@ -168,6 +168,23 @@ h1, h2, h3, p, figure {
   margin-inline: auto;
 }
 
+/* Interactive Vision Feature Mesh Background Canvas */
+.vision-bg {
+  position: fixed;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  z-index: 0;
+  pointer-events: none;
+  display: block;
+}
+
+main,
+.footer-bar {
+  position: relative;
+  z-index: 1;
+}
+
 .skip {
   position: absolute;
   left: 16px;

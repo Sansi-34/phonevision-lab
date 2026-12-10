@@ -212,6 +212,8 @@
     return document.documentElement.getAttribute('data-theme') === 'dark' ? 'dark' : 'light';
   }
 
+  var bgField = null;
+
   function applyTheme(theme, persist) {
     var next = theme === 'dark' ? 'dark' : 'light';
     document.documentElement.setAttribute('data-theme', next);
@@ -228,6 +230,7 @@
     }
     var meta = document.getElementById('welcome-theme-meta');
     if (meta) meta.setAttribute('content', next === 'dark' ? '#101112' : '#FAFAFA');
+    if (bgField) bgField.setTheme(next);
     if (persist) writeStore({ theme: next });
   }
 
@@ -360,6 +363,444 @@
     comparison.addEventListener('lostpointercapture', function () { dragging = false; });
   }
 
+  /* ---------------------------------------------------------------------------
+   * Interactive Edge-Vision Feature Mesh Background
+   * Calm, high-DPI keypoint cloud + subtle topology lines + pointer tracking
+   * reticle + click scan ripples, synced with Light/Dark theme & reduced motion.
+   * ------------------------------------------------------------------------ */
+  function createVisionBgField() {
+    var bgCanvas = document.getElementById('vision-bg');
+    if (!bgCanvas || !bgCanvas.getContext) return null;
+    var ctx = bgCanvas.getContext('2d');
+    if (!ctx) return null;
+
+    var reducedMotion = false;
+    try {
+      reducedMotion = Boolean(window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches);
+    } catch (e) { /* ignore */ }
+
+    var width = 0;
+    var height = 0;
+    var dpr = 1;
+    var theme = currentTheme();
+    var nodes = [];
+    var ripples = [];
+    var rafId = 0;
+    var running = false;
+    var lastTime = 0;
+    var lastScrollY = window.scrollY || 0;
+    var resizeTimer = null;
+
+    var pointer = {
+      x: -9999,
+      y: -9999,
+      tx: -9999,
+      ty: -9999,
+      active: false,
+      alpha: 0
+    };
+
+    var PALETTES = {
+      light: {
+        dot: '23, 23, 23',
+        line: '23, 23, 23',
+        accent: '22, 163, 74',
+        glow: '22, 163, 74',
+        dotBase: 0.22,
+        dotBoost: 0.42,
+        lineAlpha: 0.125,
+        pointerLineAlpha: 0.28,
+        glowAlpha: 0.055,
+        reticleAlpha: 0.42,
+        rippleOuter: 0.22,
+        rippleAccent: 0.20
+      },
+      dark: {
+        dot: '238, 238, 239',
+        line: '238, 238, 239',
+        accent: '34, 197, 94',
+        glow: '34, 197, 94',
+        dotBase: 0.24,
+        dotBoost: 0.50,
+        lineAlpha: 0.135,
+        pointerLineAlpha: 0.34,
+        glowAlpha: 0.085,
+        reticleAlpha: 0.52,
+        rippleOuter: 0.26,
+        rippleAccent: 0.24
+      }
+    };
+
+    function targetNodeCount() {
+      var area = width * height;
+      return Math.max(32, Math.min(92, Math.round(area / 14500)));
+    }
+
+    function spawnNode(randomPos) {
+      var kindRoll = Math.random();
+      var kind = kindRoll < 0.14 ? 'cross' : (kindRoll < 0.23 ? 'accent' : 'dot');
+      var speed = 0.14 + Math.random() * 0.24;
+      var angle = Math.random() * Math.PI * 2;
+      return {
+        x: randomPos ? Math.random() * width : (Math.random() < 0.5 ? 0 : width),
+        y: Math.random() * height,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        baseVx: Math.cos(angle) * speed,
+        baseVy: Math.sin(angle) * speed,
+        r: kind === 'accent' ? (2.1 + Math.random() * 0.9) : (1.25 + Math.random() * 1.15),
+        kind: kind,
+        phase: Math.random() * Math.PI * 2,
+        pulse: 0
+      };
+    }
+
+    function setupCanvas() {
+      width = window.innerWidth || document.documentElement.clientWidth || 1280;
+      height = window.innerHeight || document.documentElement.clientHeight || 800;
+      dpr = Math.min(window.devicePixelRatio || 1, 2);
+      bgCanvas.width = Math.round(width * dpr);
+      bgCanvas.height = Math.round(height * dpr);
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+      var count = targetNodeCount();
+      if (nodes.length === 0) {
+        for (var i = 0; i < count; i++) nodes.push(spawnNode(true));
+      } else if (nodes.length < count) {
+        while (nodes.length < count) nodes.push(spawnNode(true));
+      } else if (nodes.length > count) {
+        nodes.length = count;
+      }
+      for (var j = 0; j < nodes.length; j++) {
+        if (nodes[j].x > width) nodes[j].x = Math.random() * width;
+        if (nodes[j].y > height) nodes[j].y = Math.random() * height;
+      }
+    }
+
+    function drawCornerReticle(x, y, size, colorStr) {
+      var s = size;
+      var arm = Math.max(3, s * 0.42);
+      ctx.strokeStyle = colorStr;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      // Top-left
+      ctx.moveTo(x - s, y - s + arm); ctx.lineTo(x - s, y - s); ctx.lineTo(x - s + arm, y - s);
+      // Top-right
+      ctx.moveTo(x + s - arm, y - s); ctx.lineTo(x + s, y - s); ctx.lineTo(x + s, y - s + arm);
+      // Bottom-right
+      ctx.moveTo(x + s, y + s - arm); ctx.lineTo(x + s, y + s); ctx.lineTo(x + s - arm, y + s);
+      // Bottom-left
+      ctx.moveTo(x - s + arm, y + s); ctx.lineTo(x - s, y + s); ctx.lineTo(x - s, y + s - arm);
+      ctx.stroke();
+    }
+
+    function drawFrame(dt, nowSec) {
+      var pal = PALETTES[theme] || PALETTES.light;
+      ctx.clearRect(0, 0, width, height);
+
+      // Smooth pointer interpolation
+      if (pointer.active) {
+        if (pointer.x < -1000) {
+          pointer.x = pointer.tx;
+          pointer.y = pointer.ty;
+        } else {
+          pointer.x += (pointer.tx - pointer.x) * Math.min(1, dt * 0.22);
+          pointer.y += (pointer.ty - pointer.y) * Math.min(1, dt * 0.22);
+        }
+        pointer.alpha = Math.min(1, pointer.alpha + dt * 0.08);
+      } else {
+        pointer.alpha = Math.max(0, pointer.alpha - dt * 0.05);
+      }
+
+      var linkDist = width < 820 ? 115 : 142;
+      var linkDistSq = linkDist * linkDist;
+      var pointerRadius = width < 820 ? 150 : 210;
+      var pointerRadiusSq = pointerRadius * pointerRadius;
+
+      // Subtle radial glow at pointer
+      if (pointer.alpha > 0.01 && pointer.x > -500) {
+        var grad = ctx.createRadialGradient(pointer.x, pointer.y, 0, pointer.x, pointer.y, pointerRadius * 0.92);
+        grad.addColorStop(0, 'rgba(' + pal.glow + ', ' + (pal.glowAlpha * pointer.alpha).toFixed(4) + ')');
+        grad.addColorStop(1, 'rgba(' + pal.glow + ', 0)');
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.arc(pointer.x, pointer.y, pointerRadius * 0.92, 0, Math.PI * 2);
+        ctx.fill();
+      }
+
+      // Update nodes & apply gentle pointer + ripple physics
+      var locked = [];
+      for (var i = 0; i < nodes.length; i++) {
+        var n = nodes[i];
+        if (!reducedMotion) {
+          // Relax velocity back toward ambient drift
+          n.vx += (n.baseVx - n.vx) * 0.025 * dt;
+          n.vy += (n.baseVy - n.vy) * 0.025 * dt;
+          n.pulse = Math.max(0, n.pulse - 0.022 * dt);
+
+          if (pointer.alpha > 0.05) {
+            var pdx = pointer.x - n.x;
+            var pdy = pointer.y - n.y;
+            var pd2 = pdx * pdx + pdy * pdy;
+            if (pd2 < pointerRadiusSq && pd2 > 1) {
+              var pd = Math.sqrt(pd2);
+              var prox = 1 - pd / pointerRadius;
+              // Gentle orbital/spring pull in outer ring, soft repulsion very close
+              if (pd > 68) {
+                n.vx += (pdx / pd) * prox * 0.032 * dt;
+                n.vy += (pdy / pd) * prox * 0.032 * dt;
+              } else {
+                var push = (1 - pd / 68) * 0.095 * dt;
+                n.vx -= (pdx / pd) * push;
+                n.vy -= (pdy / pd) * push;
+              }
+            }
+          }
+
+          n.x += n.vx * dt;
+          n.y += n.vy * dt;
+
+          // Seamless edge wrap with padding
+          var pad = 24;
+          if (n.x < -pad) n.x = width + pad;
+          else if (n.x > width + pad) n.x = -pad;
+          if (n.y < -pad) n.y = height + pad;
+          else if (n.y > height + pad) n.y = -pad;
+        }
+
+        // Measure proximity to pointer for rendering
+        var near = 0;
+        if (pointer.alpha > 0.01) {
+          var mx = n.x - pointer.x;
+          var my = n.y - pointer.y;
+          var md2 = mx * mx + my * my;
+          if (md2 < pointerRadiusSq) {
+            near = (1 - Math.sqrt(md2) / pointerRadius) * pointer.alpha;
+            if (locked.length < 3 || md2 < locked[locked.length - 1].d2) {
+              locked.push({ node: n, d2: md2, near: near });
+              locked.sort(function (a, b) { return a.d2 - b.d2; });
+              if (locked.length > 3) locked.length = 3;
+            }
+          }
+        }
+        n._near = near;
+      }
+
+      // Update & render click scan ripples
+      for (var rIdx = ripples.length - 1; rIdx >= 0; rIdx--) {
+        var rp = ripples[rIdx];
+        rp.r += rp.speed * dt;
+        var progress = rp.r / rp.maxR;
+        if (progress >= 1) {
+          ripples.splice(rIdx, 1);
+          continue;
+        }
+        var fade = Math.pow(1 - progress, 1.65);
+
+        // Gently impulse & illuminate nodes crossed by the wave front
+        for (var ni = 0; ni < nodes.length; ni++) {
+          var nd = nodes[ni];
+          var rdx = nd.x - rp.x;
+          var rdy = nd.y - rp.y;
+          var dist = Math.hypot(rdx, rdy);
+          var band = Math.abs(dist - rp.r);
+          if (band < 26 && dist > 1) {
+            var strength = (1 - band / 26) * fade;
+            nd.vx += (rdx / dist) * strength * 0.42;
+            nd.vy += (rdy / dist) * strength * 0.42;
+            nd.pulse = Math.min(1, Math.max(nd.pulse, strength * 0.95));
+          }
+        }
+
+        ctx.beginPath();
+        ctx.arc(rp.x, rp.y, rp.r, 0, Math.PI * 2);
+        ctx.strokeStyle = 'rgba(' + pal.line + ', ' + (pal.rippleOuter * fade).toFixed(4) + ')';
+        ctx.lineWidth = 1;
+        ctx.stroke();
+
+        if (rp.r > 18) {
+          ctx.beginPath();
+          ctx.arc(rp.x, rp.y, rp.r * 0.78, 0, Math.PI * 2);
+          ctx.strokeStyle = 'rgba(' + pal.accent + ', ' + (pal.rippleAccent * fade).toFixed(4) + ')';
+          ctx.lineWidth = 1;
+          ctx.stroke();
+        }
+      }
+
+      // Draw inter-node topology edges
+      ctx.lineWidth = 1;
+      for (var a = 0; a < nodes.length; a++) {
+        var na = nodes[a];
+        for (var b = a + 1; b < nodes.length; b++) {
+          var nb = nodes[b];
+          var dx = na.x - nb.x;
+          var dy = na.y - nb.y;
+          var d2 = dx * dx + dy * dy;
+          if (d2 >= linkDistSq) continue;
+          var ratio = 1 - Math.sqrt(d2) / linkDist;
+          var boost = Math.max(na._near, nb._near, na.pulse, nb.pulse);
+          var alpha = ratio * (pal.lineAlpha + boost * 0.16);
+          var useAccent = (na.kind === 'accent' || nb.kind === 'accent') && boost > 0.25;
+          ctx.strokeStyle = 'rgba(' + (useAccent ? pal.accent : pal.line) + ', ' + alpha.toFixed(4) + ')';
+          ctx.beginPath();
+          ctx.moveTo(na.x, na.y);
+          ctx.lineTo(nb.x, nb.y);
+          ctx.stroke();
+        }
+      }
+
+      // Draw pointer-to-node feature tracking lines
+      if (pointer.alpha > 0.02) {
+        for (var k = 0; k < nodes.length; k++) {
+          var nk = nodes[k];
+          if (nk._near <= 0.04) continue;
+          var pAlpha = nk._near * pal.pointerLineAlpha;
+          ctx.strokeStyle = 'rgba(' + pal.accent + ', ' + pAlpha.toFixed(4) + ')';
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(pointer.x, pointer.y);
+          ctx.lineTo(nk.x, nk.y);
+          ctx.stroke();
+        }
+      }
+
+      // Draw feature nodes (dots, calibration crosses, active accent points)
+      for (var m = 0; m < nodes.length; m++) {
+        var nm = nodes[m];
+        var breathe = 0.85 + 0.15 * Math.sin(nowSec * 1.4 + nm.phase);
+        var energy = Math.min(1, nm._near + nm.pulse);
+        var isAccent = nm.kind === 'accent' || nm.pulse > 0.35;
+        var color = isAccent ? pal.accent : pal.dot;
+        var nAlpha = Math.min(0.92, (pal.dotBase + (isAccent ? 0.22 : 0)) * breathe + energy * pal.dotBoost);
+
+        if (nm.kind === 'cross') {
+          var arm = 3.2 + energy * 1.6;
+          ctx.strokeStyle = 'rgba(' + color + ', ' + nAlpha.toFixed(4) + ')';
+          ctx.lineWidth = 1.1;
+          ctx.beginPath();
+          ctx.moveTo(nm.x - arm, nm.y); ctx.lineTo(nm.x + arm, nm.y);
+          ctx.moveTo(nm.x, nm.y - arm); ctx.lineTo(nm.x, nm.y + arm);
+          ctx.stroke();
+        } else {
+          var radius = nm.r + energy * 1.25;
+          ctx.fillStyle = 'rgba(' + color + ', ' + nAlpha.toFixed(4) + ')';
+          ctx.beginPath();
+          ctx.arc(nm.x, nm.y, radius, 0, Math.PI * 2);
+          ctx.fill();
+          if (isAccent && (nm._near > 0.15 || nm.pulse > 0.25)) {
+            ctx.beginPath();
+            ctx.arc(nm.x, nm.y, radius + 3.5, 0, Math.PI * 2);
+            ctx.strokeStyle = 'rgba(' + pal.accent + ', ' + (0.28 * Math.max(nm._near, nm.pulse)).toFixed(4) + ')';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+          }
+        }
+      }
+
+      // Draw subtle CV locking corner reticles around closest 3 tracked features
+      for (var l = 0; l < locked.length; l++) {
+        var item = locked[l];
+        if (item.near < 0.18) continue;
+        var rColor = 'rgba(' + pal.accent + ', ' + (pal.reticleAlpha * item.near).toFixed(4) + ')';
+        drawCornerReticle(item.node.x, item.node.y, 8 + item.node.r, rColor);
+      }
+    }
+
+    function tick(ts) {
+      if (!running) return;
+      var dt = lastTime ? Math.min(2.4, (ts - lastTime) / 16.667) : 1;
+      lastTime = ts;
+      drawFrame(dt, ts * 0.001);
+      rafId = window.requestAnimationFrame(tick);
+    }
+
+    function start() {
+      if (reducedMotion || running) return;
+      running = true;
+      lastTime = 0;
+      rafId = window.requestAnimationFrame(tick);
+    }
+
+    function stop() {
+      running = false;
+      if (rafId) {
+        window.cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+    }
+
+    window.addEventListener('pointermove', function (event) {
+      pointer.tx = event.clientX;
+      pointer.ty = event.clientY;
+      pointer.active = true;
+    }, { passive: true });
+
+    window.addEventListener('pointerleave', function () {
+      pointer.active = false;
+    }, { passive: true });
+
+    window.addEventListener('blur', function () {
+      pointer.active = false;
+    });
+
+    window.addEventListener('pointerdown', function (event) {
+      if (reducedMotion || !event.isPrimary || event.button !== 0) return;
+      // Avoid ripple distraction when interacting directly with buttons, links, or the Sobel slider
+      var tgt = event.target;
+      if (tgt && tgt.closest && tgt.closest('#comparison, a, button, input, summary')) return;
+      ripples.push({
+        x: event.clientX,
+        y: event.clientY,
+        r: 8,
+        maxR: width < 820 ? 180 : 250,
+        speed: 4.8
+      });
+      if (ripples.length > 4) ripples.shift();
+    }, { passive: true });
+
+    window.addEventListener('scroll', function () {
+      var sy = window.scrollY || 0;
+      var dy = sy - lastScrollY;
+      lastScrollY = sy;
+      if (reducedMotion || Math.abs(dy) < 0.5) return;
+      var shift = dy * 0.16;
+      var pad = 24;
+      for (var i = 0; i < nodes.length; i++) {
+        nodes[i].y -= shift;
+        if (nodes[i].y < -pad) nodes[i].y += height + pad * 2;
+        else if (nodes[i].y > height + pad) nodes[i].y -= height + pad * 2;
+      }
+    }, { passive: true });
+
+    window.addEventListener('resize', function () {
+      if (resizeTimer) window.clearTimeout(resizeTimer);
+      resizeTimer = window.setTimeout(function () {
+        setupCanvas();
+        if (reducedMotion) drawFrame(0, 0);
+      }, 120);
+    }, { passive: true });
+
+    document.addEventListener('visibilitychange', function () {
+      if (document.hidden) stop();
+      else if (!reducedMotion) start();
+    });
+
+    setupCanvas();
+    if (reducedMotion) {
+      drawFrame(0, 0);
+    } else {
+      start();
+    }
+
+    return {
+      setTheme: function (nextTheme) {
+        theme = nextTheme === 'dark' ? 'dark' : 'light';
+        if (reducedMotion) drawFrame(0, 0);
+      }
+    };
+  }
+
+  bgField = createVisionBgField();
   applyTheme(currentTheme(), false);
   applyWelcomeLang();
 })();
